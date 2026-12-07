@@ -1,0 +1,20 @@
+allprojects {
+    group = 'willow.train.prismriver'
+    version = '0.2.0-SNAPSHOT'
+}
+
+subprojects {
+    apply plugin: 'java-library'
+
+    java {
+        toolchain {
+            languageVersion = JavaLanguageVersion.of(21)
+        }
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = 'UTF-8'
+        // Target Java 17 bytecode for seamless NeoForge 1.20.x (JDK 17) & 1.21.x (JDK 21) compatibility
+        options.release = 17
+    }
+}

@@ -1,0 +1,29 @@
+plugins {
+    id 'application'
+}
+
+dependencies {
+    implementation project(':prismriver-core')
+    implementation project(':prismriver-openal')
+}
+
+application {
+    mainClass = 'willow.train.prismriver.studio.PrismriverStudioApp'
+}
+
+jar {
+    dependsOn configurations.runtimeClasspath
+    archiveBaseName = 'prismriver-studio'
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    manifest {
+        attributes(
+            'Main-Class': 'willow.train.prismriver.studio.PrismriverStudioApp',
+            'Implementation-Title': 'PrismriverEngine Studio (Win/macOS)',
+            'Implementation-Version': project.version
+        )
+    }
+    // Build a self-contained runnable fat JAR for direct execution on Windows & macOS
+    from {
+        configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) }
+    }
+}

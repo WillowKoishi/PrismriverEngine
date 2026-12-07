@@ -1,0 +1,483 @@
+{
+  "engine": "PrismriverEngine",
+  "schemaVersion": "0.2",
+  "id": "crh380al_6041l",
+  "displayName": "CRH380AL-6041L (Ref: crh380a_2501_2513)",
+  "referenceProfileId": "crh380a_2501_2513_reference",
+  "targetVehicle": "crh380al_6041l",
+  "transferability": "unverified",
+  "provenance": "ESTIMATED",
+  "notes": "First calibration baseline for CRH380AL-6041L (486.1 km/h record variant). PWM modulation stage reference originates from crh380a_2501_2513_reference with transferability=unverified. Unknown factory curves, switch thresholds, and cavity transfer functions remain marked ESTIMATED.",
+  "formation": {
+    "cars": 16,
+    "poweredCars": 14,
+    "motorCount": 56,
+    "validationStatus": "verify",
+    "defaultCarbodyProfileRef": "crh380al_coach_body",
+    "defaultPoweredBogieProfileRef": "crh380al_powered_bogie",
+    "defaultTrailerBogieProfileRef": "crh380al_trailer_bogie"
+  },
+  "motors": {
+    "crh380a_2501_2513_reference": {
+      "motorType": "induction",
+      "polePairs": 2,
+      "ratedPowerKw": 365.0,
+      "ratedTorqueNm": 1650.0,
+      "nominalSlipHz": 1.65,
+      "loadAmplitudeMin": 0.25,
+      "loadAmplitudeMax": 1.0,
+      "loadExponent": 0.72,
+      "broadbandNoiseGain": 0.032,
+      "masterGain": 0.44,
+      "provenance": "ESTIMATED",
+      "provenanceNote": "Induction baseline (365 kW class, 2 pole pairs) with crh380a_2501_2513_reference 4-stage PWM pattern; transferability to 6041L unverified.",
+      "synthesis": {
+        "fundamentalFromMotorState": true,
+        "harmonicOscillators": true,
+        "resonanceFilters": true,
+        "loadDependentAmplitude": true,
+        "preserveSpectralSignature": true
+      },
+      "baseHarmonics": [
+        { "order": 1.0, "amplitude": 0.16 },
+        { "order": 2.0, "amplitude": 0.24 },
+        { "order": 4.0, "amplitude": 0.08 },
+        { "order": 6.0, "amplitude": 0.11 },
+        { "order": 12.0, "amplitude": 0.045 }
+      ],
+      "modulationStages": [
+        {
+          "id": "async_400",
+          "mode": "asynchronous",
+          "annotatedCarrierHz": 400.0,
+          "annotatedPulseRatio": 0,
+          "enterFreqHz": 0.0,
+          "exitFreqHz": 0.0,
+          "transitionMs": 28.0,
+          "carrierSpreadHz": 1.8,
+          "stageGain": 1.0,
+          "provenance": "ESTIMATED",
+          "provenanceNote": "Annotated 400 Hz async low-speed carrier from crh380a_2501_2513_reference; sideband weights and switch threshold ESTIMATED.",
+          "sidebands": [
+            { "carrierMult": 1.0, "fundMult": 0.0, "amplitude": 0.14 },
+            { "carrierMult": 1.0, "fundMult": -2.0, "amplitude": 0.36 },
+            { "carrierMult": 1.0, "fundMult": 2.0, "amplitude": 0.36 },
+            { "carrierMult": 1.0, "fundMult": -4.0, "amplitude": 0.15 },
+            { "carrierMult": 1.0, "fundMult": 4.0, "amplitude": 0.15 },
+            { "carrierMult": 2.0, "fundMult": -1.0, "amplitude": 0.24 },
+            { "carrierMult": 2.0, "fundMult": 1.0, "amplitude": 0.24 },
+            { "carrierMult": 2.0, "fundMult": -5.0, "amplitude": 0.09 },
+            { "carrierMult": 2.0, "fundMult": 5.0, "amplitude": 0.09 },
+            { "carrierMult": 3.0, "fundMult": -2.0, "amplitude": 0.07 },
+            { "carrierMult": 3.0, "fundMult": 2.0, "amplitude": 0.07 }
+          ]
+        },
+        {
+          "id": "async_1000",
+          "mode": "asynchronous",
+          "annotatedCarrierHz": 1000.0,
+          "annotatedPulseRatio": 0,
+          "enterFreqHz": 34.0,
+          "exitFreqHz": 31.0,
+          "transitionMs": 24.0,
+          "carrierSpreadHz": 2.5,
+          "stageGain": 0.95,
+          "provenance": "ESTIMATED",
+          "provenanceNote": "Annotated 1000 Hz async mid-speed carrier from crh380a_2501_2513_reference; switch frequency ESTIMATED.",
+          "sidebands": [
+            { "carrierMult": 1.0, "fundMult": 0.0, "amplitude": 0.10 },
+            { "carrierMult": 1.0, "fundMult": -2.0, "amplitude": 0.38 },
+            { "carrierMult": 1.0, "fundMult": 2.0, "amplitude": 0.38 },
+            { "carrierMult": 1.0, "fundMult": -4.0, "amplitude": 0.14 },
+            { "carrierMult": 1.0, "fundMult": 4.0, "amplitude": 0.14 },
+            { "carrierMult": 2.0, "fundMult": -1.0, "amplitude": 0.22 },
+            { "carrierMult": 2.0, "fundMult": 1.0, "amplitude": 0.22 },
+            { "carrierMult": 2.0, "fundMult": -5.0, "amplitude": 0.08 },
+            { "carrierMult": 2.0, "fundMult": 5.0, "amplitude": 0.08 },
+            { "carrierMult": 3.0, "fundMult": -2.0, "amplitude": 0.05 },
+            { "carrierMult": 3.0, "fundMult": 2.0, "amplitude": 0.05 }
+          ]
+        },
+        {
+          "id": "sync_3",
+          "mode": "synchronous",
+          "annotatedCarrierHz": 0.0,
+          "annotatedPulseRatio": 3,
+          "enterFreqHz": 96.0,
+          "exitFreqHz": 91.0,
+          "transitionMs": 22.0,
+          "carrierSpreadHz": 0.0,
+          "stageGain": 0.92,
+          "provenance": "ESTIMATED",
+          "provenanceNote": "Annotated 3-pulse synchronous stage; transition threshold and harmonic ratios ESTIMATED.",
+          "sidebands": [
+            { "carrierMult": 0.0, "fundMult": 5.0, "amplitude": 0.28 },
+            { "carrierMult": 0.0, "fundMult": 7.0, "amplitude": 0.24 },
+            { "carrierMult": 0.0, "fundMult": 6.0, "amplitude": 0.22 },
+            { "carrierMult": 0.0, "fundMult": 11.0, "amplitude": 0.14 },
+            { "carrierMult": 0.0, "fundMult": 13.0, "amplitude": 0.12 },
+            { "carrierMult": 0.0, "fundMult": 12.0, "amplitude": 0.10 },
+            { "carrierMult": 0.0, "fundMult": 17.0, "amplitude": 0.06 },
+            { "carrierMult": 0.0, "fundMult": 19.0, "amplitude": 0.05 }
+          ]
+        },
+        {
+          "id": "sync_1",
+          "mode": "synchronous",
+          "annotatedCarrierHz": 0.0,
+          "annotatedPulseRatio": 1,
+          "enterFreqHz": 128.0,
+          "exitFreqHz": 121.0,
+          "transitionMs": 25.0,
+          "carrierSpreadHz": 0.0,
+          "stageGain": 0.88,
+          "provenance": "ESTIMATED",
+          "provenanceNote": "Annotated 1-pulse (six-step) high-speed stage; dominant 6k+/-1 current harmonics and 6k radial force waves.",
+          "sidebands": [
+            { "carrierMult": 0.0, "fundMult": 5.0, "amplitude": 0.26 },
+            { "carrierMult": 0.0, "fundMult": 6.0, "amplitude": 0.34 },
+            { "carrierMult": 0.0, "fundMult": 7.0, "amplitude": 0.22 },
+            { "carrierMult": 0.0, "fundMult": 11.0, "amplitude": 0.11 },
+            { "carrierMult": 0.0, "fundMult": 12.0, "amplitude": 0.16 },
+            { "carrierMult": 0.0, "fundMult": 13.0, "amplitude": 0.09 },
+            { "carrierMult": 0.0, "fundMult": 18.0, "amplitude": 0.06 }
+          ]
+        }
+      ],
+      "resonancePeaks": [
+        { "centerFreqHz": 460.0, "q": 2.8, "gainDb": 4.2, "provenance": "ESTIMATED", "note": "Motor stator lower structural mode" },
+        { "centerFreqHz": 1180.0, "q": 3.5, "gainDb": 5.5, "provenance": "ESTIMATED", "note": "Primary housing / bogie frame acoustic mode" },
+        { "centerFreqHz": 2450.0, "q": 3.0, "gainDb": 3.0, "provenance": "ESTIMATED", "note": "Upper electromagnetic radiation mode" }
+      ]
+    },
+    "mixed_igbt_1450_alt": {
+      "motorType": "induction",
+      "polePairs": 2,
+      "ratedPowerKw": 300.0,
+      "ratedTorqueNm": 1400.0,
+      "nominalSlipHz": 1.4,
+      "loadAmplitudeMin": 0.25,
+      "loadAmplitudeMax": 1.0,
+      "loadExponent": 0.70,
+      "broadbandNoiseGain": 0.028,
+      "masterGain": 0.42,
+      "provenance": "ESTIMATED",
+      "provenanceNote": "Secondary distinct traction motor profile for mixed-bogie formation testing.",
+      "synthesis": {
+        "fundamentalFromMotorState": true,
+        "harmonicOscillators": true,
+        "resonanceFilters": true,
+        "loadDependentAmplitude": true,
+        "preserveSpectralSignature": true
+      },
+      "baseHarmonics": [
+        { "order": 1.0, "amplitude": 0.15 },
+        { "order": 2.0, "amplitude": 0.20 },
+        { "order": 6.0, "amplitude": 0.10 }
+      ],
+      "modulationStages": [
+        {
+          "id": "async_1450",
+          "mode": "asynchronous",
+          "annotatedCarrierHz": 1450.0,
+          "annotatedPulseRatio": 0,
+          "enterFreqHz": 0.0,
+          "exitFreqHz": 0.0,
+          "transitionMs": 25.0,
+          "carrierSpreadHz": 4.0,
+          "stageGain": 1.0,
+          "provenance": "ESTIMATED",
+          "provenanceNote": "Higher carrier IGBT profile for audible distinction in mixed-bogie tests.",
+          "sidebands": [
+            { "carrierMult": 1.0, "fundMult": -2.0, "amplitude": 0.40 },
+            { "carrierMult": 1.0, "fundMult": 2.0, "amplitude": 0.40 },
+            { "carrierMult": 2.0, "fundMult": -1.0, "amplitude": 0.22 },
+            { "carrierMult": 2.0, "fundMult": 1.0, "amplitude": 0.22 }
+          ]
+        },
+        {
+          "id": "sync_1_alt",
+          "mode": "synchronous",
+          "annotatedCarrierHz": 0.0,
+          "annotatedPulseRatio": 1,
+          "enterFreqHz": 115.0,
+          "exitFreqHz": 108.0,
+          "transitionMs": 25.0,
+          "carrierSpreadHz": 0.0,
+          "stageGain": 0.85,
+          "provenance": "ESTIMATED",
+          "provenanceNote": "High-speed single-pulse mode.",
+          "sidebands": [
+            { "carrierMult": 0.0, "fundMult": 5.0, "amplitude": 0.25 },
+            { "carrierMult": 0.0, "fundMult": 6.0, "amplitude": 0.30 },
+            { "carrierMult": 0.0, "fundMult": 7.0, "amplitude": 0.22 }
+          ]
+        }
+      ],
+      "resonancePeaks": [
+        { "centerFreqHz": 820.0, "q": 3.0, "gainDb": 4.0, "provenance": "ESTIMATED", "note": "Alt motor body resonance" },
+        { "centerFreqHz": 1680.0, "q": 3.4, "gainDb": 4.8, "provenance": "ESTIMATED", "note": "Alt upper resonance" }
+      ]
+    }
+  },
+  "gearboxes": {
+    "crh380al_helical_gearbox": {
+      "pinionTeeth": 29,
+      "gearTeeth": 88,
+      "gearRatio": 3.0345,
+      "harmonic1Gain": 0.20,
+      "harmonic2Gain": 0.085,
+      "harmonic3Gain": 0.032,
+      "loadGainMin": 0.16,
+      "loadGainMax": 1.0,
+      "housingResonanceHz": 1088.0,
+      "housingResonanceQ": 3.0,
+      "housingResonanceDb": 5.6,
+      "masterGain": 0.21,
+      "provenance": "ESTIMATED",
+      "provenanceNote": "Helical gear ratio 88/29 (~3.034) is an engineering placeholder; verify actual 6041L high-speed test gear ratio."
+    }
+  },
+  "mechanicals": {
+    "crh380al_motor_mech": {
+      "rotorUnbalanceGain": 0.08,
+      "bearingOrder1": 7.2,
+      "bearingOrder2": 11.4,
+      "bearingTonalGain": 0.048,
+      "mechanicalNoiseGain": 0.072,
+      "suspensionRumbleGain": 0.29,
+      "suspensionCutoffHz": 68.0,
+      "coolingBlowerGain": 0.09,
+      "coolingBlowerFreqHz": 310.0,
+      "switchImpactGain": 0.62,
+      "airCompressorGain": 0.25,
+      "airCompressorPulseHz": 46.0,
+      "compressorExhaustGain": 0.45,
+      "masterGain": 0.24,
+      "provenance": "ESTIMATED",
+      "provenanceNote": "Rotor, bearing, secondary suspension rumble, traction blower, rail-switch impact, and air compressor estimate."
+    }
+  },
+  "wheelRails": {
+    "crh380al_highspeed_wheelrail": {
+      "wheelDiameterMeters": 0.86,
+      "roughnessLevel": 0.48,
+      "velocityExponent": 1.48,
+      "referenceVelocityMps": 85.0,
+      "lowBandGain": 0.46,
+      "midBandGain": 0.34,
+      "highBandGain": 0.17,
+      "railJointSpacingMeters": 25.0,
+      "railJointStrength": 0.08,
+      "flangeSquealGain": 0.36,
+      "flangeSquealFreq1Hz": 2680.0,
+      "flangeSquealFreq2Hz": 3940.0,
+      "flangeSquealFreq3Hz": 4820.0,
+      "masterGain": 0.38,
+      "provenance": "ESTIMATED",
+      "provenanceNote": "860 mm nominal wheel diameter; ballastless CWR slab track + inharmonic curve flange squeal modes."
+    }
+  },
+  "aerodynamics": {
+    "crh380al_carbody_aero": {
+      "noiseCoefficient": 0.71,
+      "velocityExponent": 2.75,
+      "referenceVelocityMps": 100.0,
+      "lowBandGain": 0.88,
+      "midBandGain": 0.64,
+      "highBandGain": 0.16,
+      "spectralSlope": -0.35,
+      "turbulenceScale": 0.42,
+      "vortexStrouhalFactor": 0.0,
+      "bowTailPressureWaveGain": 0.62,
+      "directivity": 0.22,
+      "interiorTransmission": 0.24,
+      "provenance": "ESTIMATED",
+      "provenanceNote": "Parametric streamlined carbody aerodynamic noise + exterior nose/tail bow-wave pressure pulse."
+    },
+    "crh380al_bogie_aero": {
+      "noiseCoefficient": 0.29,
+      "velocityExponent": 2.60,
+      "referenceVelocityMps": 100.0,
+      "lowBandGain": 0.50,
+      "midBandGain": 0.42,
+      "highBandGain": 0.22,
+      "spectralSlope": -0.25,
+      "turbulenceScale": 0.65,
+      "vortexStrouhalFactor": 0.0,
+      "bowTailPressureWaveGain": 0.0,
+      "directivity": 0.15,
+      "interiorTransmission": 0.18,
+      "provenance": "ESTIMATED",
+      "provenanceNote": "Bogie cavity turbulent wake estimate (wired into both cabin & exterior aero)."
+    },
+    "crh380al_pantograph_aero": {
+      "noiseCoefficient": 0.22,
+      "velocityExponent": 2.85,
+      "referenceVelocityMps": 100.0,
+      "lowBandGain": 0.25,
+      "midBandGain": 0.48,
+      "highBandGain": 0.40,
+      "spectralSlope": -0.15,
+      "turbulenceScale": 0.55,
+      "vortexStrouhalFactor": 6.4,
+      "bowTailPressureWaveGain": 0.0,
+      "directivity": 0.30,
+      "interiorTransmission": 0.16,
+      "provenance": "ESTIMATED",
+      "provenanceNote": "Optional roof pantograph aero wake + vortex shedding narrowband component; only generated on cars equipped with pantographs."
+    }
+  },
+  "bogies": {
+    "crh380al_powered_bogie": {
+      "motorCount": 2,
+      "motorProfileRef": "crh380a_2501_2513_reference",
+      "gearboxProfileRef": "crh380al_helical_gearbox",
+      "mechanicalProfileRef": "crh380al_motor_mech",
+      "wheelRailProfileRef": "crh380al_highspeed_wheelrail",
+      "aeroProfileRef": "crh380al_bogie_aero",
+      "radiationGain": 1.0,
+      "directivityForwardBias": 0.10,
+      "provenance": "ESTIMATED",
+      "provenanceNote": "Powered motor bogie with 2 traction motors."
+    },
+    "crh380al_trailer_bogie": {
+      "motorCount": 0,
+      "motorProfileRef": null,
+      "gearboxProfileRef": null,
+      "mechanicalProfileRef": null,
+      "wheelRailProfileRef": "crh380al_highspeed_wheelrail",
+      "aeroProfileRef": "crh380al_bogie_aero",
+      "radiationGain": 0.85,
+      "directivityForwardBias": 0.05,
+      "provenance": "ESTIMATED",
+      "provenanceNote": "Unpowered trailer bogie (head/tail cars)."
+    },
+    "mixed_alt_powered_bogie": {
+      "motorCount": 2,
+      "motorProfileRef": "mixed_igbt_1450_alt",
+      "gearboxProfileRef": "crh380al_helical_gearbox",
+      "mechanicalProfileRef": "crh380al_motor_mech",
+      "wheelRailProfileRef": "crh380al_highspeed_wheelrail",
+      "aeroProfileRef": "crh380al_bogie_aero",
+      "radiationGain": 1.0,
+      "directivityForwardBias": 0.10,
+      "provenance": "ESTIMATED",
+      "provenanceNote": "Alternative powered bogie profile for mixed-consist testing."
+    }
+  },
+  "carbodies": {
+    "crh380al_coach_body": {
+      "lengthMeters": 25.0,
+      "cabinVvvfGain": 0.05,
+      "structureBorneCutoffHz": 440.0,
+      "structureBorneGain": 0.27,
+      "airborneCutoffHz": 1350.0,
+      "airborneGain": 0.40,
+      "bodyExcitationCutoffHz": 400.0,
+      "bodyExcitationGain": 0.30,
+      "interCarCutoffHz": 580.0,
+      "interCarGain": 0.05,
+      "driverCabLowpassHz": 2050.0,
+      "driverCabHighpassHz": 52.0,
+      "driverCabTractionGain": 0.38,
+      "driverCabAeroGain": 0.62,
+      "driverCabWheelRailGain": 0.34,
+      "carbodyAeroProfileRef": "crh380al_carbody_aero",
+      "roofEquipmentAeroProfileRef": "crh380al_pantograph_aero",
+      "interiorAuxiliaryGain": 0.05,
+      "interiorHvacCenterHz": 235.0,
+      "provenance": "ESTIMATED",
+      "provenanceNote": "High-speed sealed aluminum carbody insulation estimate; no factory 6041L cabin transfer function available."
+    }
+  },
+  "exterior": {
+    "vvvfAggregationEnabled": true,
+    "dominantThreshold": 0.80,
+    "secondaryThreshold": 0.50,
+    "frequencyClusterTolerance": 0.03,
+    "maxTractionClusters": 3,
+    "lineSourceEnabled": true,
+    "defaultDopplerMode": "HYBRID",
+    "lodNearSegments": 8,
+    "lodMediumSegments": 4,
+    "lodFarSegments": 1,
+    "nearToMediumDistMeters": 65.0,
+    "mediumToFarDistMeters": 160.0,
+    "cullDistMeters": 380.0,
+    "lodHysteresisMeters": 10.0,
+    "minEffectiveRadiusMeters": 1.5,
+    "referenceDistanceMeters": 7.5,
+    "airAbsorptionCutoffNearHz": 18000.0,
+    "airAbsorptionCutoffFarHz": 2400.0,
+    "occlusionAttenuation": 0.68,
+    "exteriorEmLowSpeedGain": 1.02,
+    "exteriorEmRolloffStartKmh": 35.0,
+    "exteriorEmRolloffEndKmh": 85.0,
+    "exteriorEmHighSpeedFloor": 0.008,
+    "exteriorMechGain": 1.35,
+    "exteriorGearboxGain": 1.20,
+    "exteriorWheelRailGain": 4.00,
+    "exteriorAeroGain": 5.00,
+    "exteriorCarPassModulationDepth": 0.11,
+    "exteriorDopplerStrength": 0.25,
+    "provenance": "ESTIMATED"
+  },
+  "ambient": {
+    "profileId": "crh380al_trackside_ambient",
+    "openFieldFloorGain": 0.032,
+    "naturalWindGain": 0.15,
+    "interiorAmbientTransmission": 0.14,
+    "viaductResonanceHz": 74.0,
+    "viaductRumbleGain": 0.35,
+    "noiseBarrierReflectionGain": 0.35,
+    "noiseBarrierCenterHz": 1450.0,
+    "tunnelAeroBoost": 1.65,
+    "tunnelEnclosedRoarGain": 0.30,
+    "tunnelPortalBoomGain": 1.04,
+    "tunnelEarPressureDepth": 0.57,
+    "tunnelEarPressureRecoverySec": 1.18,
+    "pantographArcGain": 0.04,
+    "provenance": "ESTIMATED",
+    "provenanceNote": "Parametric open-field natural wind, viaduct box-girder resonance, noise-barrier reflection, tunnel roar, ear-pressure damping, and pantograph arc estimate."
+  },
+  "tuning": {
+    "defaultMode": "TUNED",
+    "preserveFundamental": true,
+    "preservePwmSignature": true,
+    "preserveHarmonicStructure": true,
+    "limiterThreshold": 0.92,
+    "provenance": "TUNED",
+    "busGains": {
+      "ELECTROMAGNETIC": 1.0,
+      "MOTOR_MECHANICAL": 0.92,
+      "GEARBOX": 0.90,
+      "WHEEL_RAIL": 0.95,
+      "AERODYNAMIC": 1.0,
+      "AUXILIARY": 0.80,
+      "AMBIENT": 1.0
+    },
+    "tunedEqBands": [
+      { "type": "LOWSHELF", "freqHz": 110.0, "q": 0.7, "gainDb": 1.2, "provenance": "TUNED" },
+      { "type": "PEAKING", "freqHz": 3400.0, "q": 1.1, "gainDb": -1.5, "provenance": "TUNED" },
+      { "type": "HIGHSHELF", "freqHz": 7500.0, "q": 0.7, "gainDb": -1.8, "provenance": "TUNED" }
+    ],
+    "userEq": {
+      "enabled": true,
+      "lowFreqHz": 185.0,
+      "lowGainDb": 5.2,
+      "midFreqHz": 1000.0,
+      "midQ": 0.90,
+      "midGainDb": 0.0,
+      "highFreqHz": 4000.0,
+      "highGainDb": 0.0
+    },
+    "reverb": {
+      "enabled": true,
+      "wet": 0.85,
+      "roomSize": 0.70,
+      "damping": 0.80,
+      "width": 0.98
+    }
+  }
+}

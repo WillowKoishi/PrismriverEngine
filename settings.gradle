@@ -1,0 +1,6 @@
+rootProject.name = 'PrismriverEngine'
+
+include 'prismriver-core'
+include 'prismriver-openal'
+include 'prismriver-studio'
+include 'prismriver-bench'

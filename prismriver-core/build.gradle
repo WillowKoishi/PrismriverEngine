@@ -1,0 +1,14 @@
+plugins {
+    id 'java-library'
+}
+
+jar {
+    archiveBaseName = 'prismriver-core'
+    manifest {
+        attributes(
+            'Implementation-Title': 'PrismriverEngine Core',
+            'Implementation-Version': project.version,
+            'Automatic-Module-Name': 'willow.train.prismriver.core'
+        )
+    }
+}

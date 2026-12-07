@@ -1,0 +1,12 @@
+plugins {
+    id 'application'
+}
+
+dependencies {
+    implementation project(':prismriver-core')
+    implementation project(':prismriver-openal')
+}
+
+application {
+    mainClass = 'willow.train.prismriver.bench.PrismriverVerificationSuite'
+}

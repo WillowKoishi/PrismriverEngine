@@ -1,0 +1,18 @@
+plugins {
+    id 'java-library'
+}
+
+dependencies {
+    api project(':prismriver-core')
+}
+
+jar {
+    archiveBaseName = 'prismriver-openal'
+    manifest {
+        attributes(
+            'Implementation-Title': 'PrismriverEngine OpenAL Adapter (NeoForge 1.20/1.21)',
+            'Implementation-Version': project.version,
+            'Automatic-Module-Name': 'willow.train.prismriver.openal'
+        )
+    }
+}
