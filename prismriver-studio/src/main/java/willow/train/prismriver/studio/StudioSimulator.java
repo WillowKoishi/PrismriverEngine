@@ -2,9 +2,13 @@ package willow.train.prismriver.studio;
 
 import willow.train.prismriver.api.ListenerType;
 import willow.train.prismriver.api.TractionMode;
+import willow.train.prismriver.api.TrackCrossingCollector;
+import willow.train.prismriver.api.TrackImpactType;
 import willow.train.prismriver.graph.VehicleAcousticGraph;
 import willow.train.prismriver.physics.AudioSnapshot;
 import willow.train.prismriver.physics.BogieRuntimeState;
+import willow.train.prismriver.physics.BrakeRuntimeState;
+import willow.train.prismriver.physics.BrakeActuatorRuntimeState;
 import willow.train.prismriver.physics.CarriageRuntimeState;
 import willow.train.prismriver.profile.BogieAcousticProfile;
 import willow.train.prismriver.profile.GearboxAcousticProfile;
@@ -26,6 +30,10 @@ public final class StudioSimulator {
         FLYBY_350("自动：350 km/h 车外通过"),
         FLYBY_486("自动：486.1 km/h 极速车外通过"),
         REGEN_BRAKE("自动：再生制动 (350 → 0 km/h)"),
+        FRICTION_BRAKE("制动实验：纯摩擦 (80 → 0 km/h)"),
+        MIXED_BRAKE("制动实验：混合制动 (80 → 0 km/h，估算曲线)"),
+        WSP_BRAKE("制动实验：低速防滑排气脉冲"),
+        STATIC_BRAKE_RELEASE("制动实验：静止缓解排气"),
         ZERO_SPEED_HOLD("测试：零速励磁转矩保持"),
         MIXED_WHEEL_SLIP("测试：混装转向架 + 1单元空转打滑"),
         PLATFORM_DEPART("站台：出站起步加速 (0 → 160 km/h)"),
@@ -53,6 +61,12 @@ public final class StudioSimulator {
     public volatile float listenerExtZ = 14.0f; // meters lateral offset from track centerline
 
     public volatile float speedKmh = 45.0f;
+    /** Studio demonstration inputs, not inferred from acceleration or traction command. */
+    public volatile boolean virtualJointTrackEnabled = false;
+    public volatile boolean manualFrictionEnabled = false;
+    public volatile float manualFrictionForceN = 30000.0f;
+    public volatile float manualWheelSpeedScale = 1.0f;
+    public volatile float manualValveExhaust = 0.0f;
     public volatile float manualAccelMps2 = 0.0f; // manual acceleration in m/s^2 (-2.0 .. +2.0)
     public volatile float manualSpeedLimitKmh = 486.1f; // target upper speed clamp for manual acceleration
     public volatile boolean autoCoupleTraction = true; // couple traction/regen mode to manual acceleration sign
@@ -66,6 +80,10 @@ public final class StudioSimulator {
 
     public volatile float trainHeadX = 180.0f; // longitudinal train head world X (meters)
     private double scenarioTimeSec = 0.0;
+    private final TrackCrossingCollector crossingCollector = new TrackCrossingCollector(1024);
+    private final TrackCrossingCollector.AxleSweep axleSweep = new TrackCrossingCollector.AxleSweep();
+    private double previousHeadX = Double.NaN;
+    private long previousTimeNanos, previousTopology = Long.MIN_VALUE, studioEpoch, nextImpactId = 1;
 
     public StudioSimulator(PrismriverEngine engine, VehicleAcousticGraph graph) {
         this.engine = engine;
@@ -119,6 +137,13 @@ public final class StudioSimulator {
                 torqueNormalized = -0.75f;
                 fluxNormalized = 0.85f;
             }
+            case FRICTION_BRAKE, MIXED_BRAKE -> {
+                speedKmh = 80.0f;
+                tractionMode = next == Scenario.MIXED_BRAKE ? TractionMode.REGEN_BRAKING : TractionMode.OFF;
+                torqueNormalized = next == Scenario.MIXED_BRAKE ? -.65f : 0;
+            }
+            case WSP_BRAKE -> { speedKmh = 20.0f; tractionMode = TractionMode.OFF; torqueNormalized = 0; }
+            case STATIC_BRAKE_RELEASE -> { speedKmh = 0; tractionMode = TractionMode.OFF; torqueNormalized = 0; }
             case ZERO_SPEED_HOLD -> {
                 speedKmh = 0.0f;
                 tractionMode = TractionMode.HOLD_EXCITED;
@@ -287,6 +312,11 @@ public final class StudioSimulator {
         snap.bogieCount = graph.getBogies().size();
         snap.topologyVersion = graph.getVersion();
         snap.timestampNanos = System.nanoTime();
+        boolean relocated = Double.isFinite(previousHeadX)
+                && (Math.abs(trainHeadX - previousHeadX) > Math.max(15.0, speedMps * dtSec * 4.0 + 2.0)
+                    || previousTopology != snap.topologyVersion);
+        if (relocated) studioEpoch++;
+        snap.sessionEpoch = studioEpoch;
         snap.trainSpeedMps = speedMps;
 
         for (int c = 0; c < carCount; c++) {
@@ -306,12 +336,28 @@ public final class StudioSimulator {
             cs.forwardX = 1.0f;
             cs.forwardY = 0.0f;
             cs.forwardZ = 0.0f;
+            if (!cn.bogieIndices.isEmpty()) {
+                VehicleAcousticGraph.BogieNode valveBogie = graph.getBogies().get(cn.bogieIndices.get(0));
+                BogieAcousticProfile valveProfile = preset.getBogie(valveBogie.bogieProfileId);
+                if (valveProfile != null && valveProfile.brakeProfileRef != null) {
+                    float exhaust = scenario == Scenario.STATIC_BRAKE_RELEASE && scenarioTimeSec < .7 ? 1.0f
+                            : scenario == Scenario.WSP_BRAKE && ((int) (scenarioTimeSec * 4) % 2 == 0) ? .7f
+                            : scenario == Scenario.MANUAL ? manualValveExhaust : 0;
+                    if (exhaust > 0) {
+                        cs.brakeActuator.valid = true;
+                        cs.brakeActuator.validMask = BrakeActuatorRuntimeState.EXHAUST_FLOW;
+                        cs.brakeActuator.brakeProfileId = valveProfile.brakeProfileRef;
+                        cs.brakeActuator.exhaustFlowNormalized = exhaust;
+                    }
+                }
+            }
         }
 
         for (int b = 0; b < snap.bogieCount; b++) {
             VehicleAcousticGraph.BogieNode bn = graph.getBogies().get(b);
             BogieRuntimeState bs = snap.bogies[b];
             CarriageRuntimeState parent = snap.carriages[bn.carriageIndex];
+            bs.stableId = b + 1L;
             bs.bogieIndex = b;
             bs.carriageIndex = bn.carriageIndex;
             bs.bogieProfileId = bn.bogieProfileId;
@@ -324,6 +370,18 @@ public final class StudioSimulator {
             bs.vx = speedMps;
             bs.vy = 0.0f;
             bs.vz = 0.0f;
+
+            // Explicit example forces only for these demonstration modes; ordinary regen remains friction-free.
+            boolean demoFriction = scenario == Scenario.FRICTION_BRAKE || scenario == Scenario.MIXED_BRAKE || scenario == Scenario.WSP_BRAKE;
+            if (demoFriction || (scenario == Scenario.MANUAL && manualFrictionEnabled)) {
+                float force = scenario == Scenario.MANUAL ? manualFrictionForceN
+                        : scenario == Scenario.MIXED_BRAKE ? 12000.0f + 28000.0f * Math.max(0, 1 - speedKmh / 35.0f) : 40000.0f;
+                bs.brake.valid = true;
+                bs.brake.validMask = BrakeRuntimeState.FORCE | BrakeRuntimeState.WHEEL_ANGULAR_SPEED;
+                bs.brake.frictionBrakeForceN = force;
+                bs.brake.wheelAngularSpeedRadS = speedMps / .43f * (scenario == Scenario.MANUAL ? manualWheelSpeedScale : scenario == Scenario.WSP_BRAKE ? .65f : 1);
+                bs.brake.wheelSlideProtectionActive = scenario == Scenario.WSP_BRAKE;
+            }
 
             // Derive motor electrical/mechanical kinematics from actual profile parameters
             BogieAcousticProfile bp = preset.getBogie(bn.bogieProfileId);
@@ -345,6 +403,31 @@ public final class StudioSimulator {
                     torqueNormalized, fluxNormalized,
                     bn.powered ? tractionMode : TractionMode.OFF);
         }
+
+        // Opt-in jointed-track demonstration. All axles are collected and sorted on this producer thread.
+        if (virtualJointTrackEnabled && Double.isFinite(previousHeadX) && !relocated && previousTimeNanos < snap.timestampNanos) {
+            crossingCollector.begin(studioEpoch, snap.topologyVersion, nextImpactId);
+            double headDelta = trainHeadX - previousHeadX;
+            for (int b = 0; b < snap.bogieCount; b++) {
+                BogieRuntimeState bs = snap.bogies[b];
+                for (int axle = 0; axle < 2; axle++) {
+                    double axleX = bs.x + (axle == 0 ? -1.25 : 1.25);
+                    axleSweep.s0 = axleX - headDelta; axleSweep.s1 = axleX;
+                    axleSweep.x0 = axleSweep.s0; axleSweep.x1 = axleX;
+                    axleSweep.y0 = axleSweep.y1 = bs.y; axleSweep.z0 = axleSweep.z1 = bs.z;
+                    axleSweep.time0Nanos = previousTimeNanos; axleSweep.time1Nanos = snap.timestampNanos;
+                    axleSweep.relocated = false;
+                    axleSweep.template.bogieId = bs.stableId; axleSweep.template.carriageIndex = bs.carriageIndex;
+                    axleSweep.template.axleIndex = axle; axleSweep.template.type = TrackImpactType.JOINT;
+                    axleSweep.template.speedMps = speedMps; axleSweep.template.severity = .6f;
+                    axleSweep.template.vx = speedMps; axleSweep.template.vy = axleSweep.template.vz = 0;
+                    crossingCollector.addUniformJoints(axleSweep, 25.0);
+                }
+            }
+            crossingCollector.drainTo(engine.getImpactEventQueue());
+            nextImpactId = crossingCollector.nextEventId();
+        }
+        previousHeadX = trainHeadX; previousTimeNanos = snap.timestampNanos; previousTopology = snap.topologyVersion;
 
         // Update ListenerContext (including EnvironmentType & Ambient Wind)
         snap.listener.type = listenerType;
@@ -408,6 +491,13 @@ public final class StudioSimulator {
                     torqueNormalized = 0.0f;
                 }
             }
+            case FRICTION_BRAKE, MIXED_BRAKE -> {
+                speedKmh = Math.max(0, speedKmh - 9.0f * dtSec);
+                boolean electric = scenario == Scenario.MIXED_BRAKE && speedKmh > 8;
+                tractionMode = electric ? TractionMode.REGEN_BRAKING : TractionMode.OFF;
+                torqueNormalized = electric ? -.65f : 0;
+            }
+            case WSP_BRAKE -> speedKmh = Math.max(0, speedKmh - 2.0f * dtSec);
             case PLATFORM_DEPART -> {
                 if (scenarioTimeSec < 1.5) {
                     speedKmh = 0.0f;

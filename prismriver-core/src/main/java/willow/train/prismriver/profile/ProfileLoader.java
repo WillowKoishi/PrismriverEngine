@@ -97,6 +97,17 @@ public final class ProfileLoader {
                 p.aerodynamics.put(e.getKey(), parseAero(e.getKey(), e.getValue()));
             }
         }
+        JsonNode tracks = root.get("trackAcoustics");
+        if (tracks != null && tracks.isObject()) {
+            for (Map.Entry<String, JsonNode> e : tracks.asObject().entrySet())
+                p.trackAcoustics.put(e.getKey(), parseTrack(e.getKey(), e.getValue()));
+        }
+        JsonNode brakes = root.get("brakes");
+        if (brakes != null && brakes.isObject()) {
+            for (Map.Entry<String, JsonNode> e : brakes.asObject().entrySet()) {
+                p.brakes.put(e.getKey(), parseBrake(e.getKey(), e.getValue()));
+            }
+        }
         JsonNode bogies = root.get("bogies");
         if (bogies != null && bogies.isObject()) {
             for (Map.Entry<String, JsonNode> e : bogies.asObject().entrySet()) {
@@ -108,6 +119,13 @@ public final class ProfileLoader {
             for (Map.Entry<String, JsonNode> e : carbodies.asObject().entrySet()) {
                 p.carbodies.put(e.getKey(), parseCarbody(e.getKey(), e.getValue()));
             }
+        }
+        JsonNode impact = root.get("wheelRailImpact");
+        if (impact != null && impact.isObject()) {
+            p.wheelRailImpact = new WheelRailImpactProfile();
+            p.wheelRailImpact.masterGain = bounded(impact.getFloat("masterGain", 1.35f), 1.35f, 0, 4);
+            p.wheelRailImpact.provenance = Provenance.fromString(impact.getString("provenance", "ESTIMATED"), Provenance.ESTIMATED);
+            p.wheelRailImpact.provenanceNote = impact.getString("provenanceNote", p.wheelRailImpact.provenanceNote);
         }
         JsonNode ext = root.get("exterior");
         if (ext != null && ext.isObject()) {
@@ -299,6 +317,43 @@ public final class ProfileLoader {
         a.provenanceNote = n.getString("provenanceNote", a.provenanceNote);
     }
 
+    private static float bounded(float value, float fallback, float min, float max) {
+        return Float.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback;
+    }
+
+    private static TrackAcousticProfile parseTrack(String id, JsonNode n) {
+        TrackAcousticProfile t = new TrackAcousticProfile(id);
+        t.jointGain = bounded(n.getFloat("jointGain", t.jointGain), t.jointGain, 0, 2);
+        t.insulatedJointGain = bounded(n.getFloat("insulatedJointGain", t.insulatedJointGain), t.insulatedJointGain, 0, 2);
+        t.fixedFrogGain = bounded(n.getFloat("fixedFrogGain", t.fixedFrogGain), t.fixedFrogGain, 0, 2);
+        t.movableFrogGain = bounded(n.getFloat("movableFrogGain", t.movableFrogGain), t.movableFrogGain, 0, 2);
+        t.weldGain = bounded(n.getFloat("weldGain", t.weldGain), t.weldGain, 0, 2);
+        t.wheelFlatGain = bounded(n.getFloat("wheelFlatGain", t.wheelFlatGain), t.wheelFlatGain, 0, 2);
+        t.genericGain = bounded(n.getFloat("genericGain", t.genericGain), t.genericGain, 0, 2);
+        t.provenance = Provenance.fromString(n.getString("provenance", "ESTIMATED"), Provenance.ESTIMATED);
+        t.provenanceNote = n.getString("provenanceNote", t.provenanceNote);
+        return t;
+    }
+
+    private static BrakeAcousticProfile parseBrake(String id, JsonNode n) {
+        BrakeAcousticProfile b = new BrakeAcousticProfile(id);
+        try { b.type = BrakeAcousticProfile.Type.valueOf(n.getString("type", "NONE")); }
+        catch (IllegalArgumentException ignored) { b.type = BrakeAcousticProfile.Type.NONE; }
+        try { b.actuator = BrakeAcousticProfile.Actuator.valueOf(n.getString("actuator", "NONE")); }
+        catch (IllegalArgumentException ignored) { b.actuator = BrakeAcousticProfile.Actuator.NONE; }
+        b.discRadiusM = bounded(n.getFloat("discRadiusM", b.discRadiusM), b.discRadiusM, 0.03f, 2.0f);
+        b.wheelRadiusM = bounded(n.getFloat("wheelRadiusM", b.wheelRadiusM), b.wheelRadiusM, 0.05f, 3.0f);
+        b.referencePowerW = bounded(n.getFloat("referencePowerW", b.referencePowerW), b.referencePowerW, 1.0f, 1.0e8f);
+        b.frictionGain = bounded(n.getFloat("frictionGain", b.frictionGain), b.frictionGain, 0, 1);
+        b.squealGain = bounded(n.getFloat("squealGain", b.squealGain), b.squealGain, 0, 1);
+        b.groanGain = bounded(n.getFloat("groanGain", b.groanGain), b.groanGain, 0, 1);
+        b.squealRatePerSecond = bounded(n.getFloat("squealRatePerSecond", b.squealRatePerSecond), b.squealRatePerSecond, 0, 10);
+        b.actuatorGain = bounded(n.getFloat("actuatorGain", b.actuatorGain), b.actuatorGain, 0, 1);
+        b.provenance = Provenance.fromString(n.getString("provenance", "ESTIMATED"), Provenance.ESTIMATED);
+        b.provenanceNote = n.getString("provenanceNote", b.provenanceNote);
+        return b;
+    }
+
     private static BogieAcousticProfile parseBogie(String id, JsonNode n) {
         BogieAcousticProfile b = new BogieAcousticProfile(id);
         b.motorCount = n.getInt("motorCount", b.motorCount);
@@ -306,6 +361,7 @@ public final class ProfileLoader {
         b.gearboxProfileRef = n.getString("gearboxProfileRef", null);
         b.mechanicalProfileRef = n.getString("mechanicalProfileRef", null);
         b.wheelRailProfileRef = n.getString("wheelRailProfileRef", null);
+        b.brakeProfileRef = n.getString("brakeProfileRef", null);
         b.aeroProfileRef = n.getString("aeroProfileRef", null);
         b.radiationGain = n.getFloat("radiationGain", b.radiationGain);
         b.directivityForwardBias = n.getFloat("directivityForwardBias", b.directivityForwardBias);
@@ -592,6 +648,27 @@ public final class ProfileLoader {
         }
         root.put("aerodynamics", aeros);
 
+        JsonNode tracks = JsonNode.object();
+        for (TrackAcousticProfile t : p.trackAcoustics.values()) {
+            tracks.put(t.profileId, JsonNode.object().put("jointGain", t.jointGain)
+                    .put("insulatedJointGain", t.insulatedJointGain).put("fixedFrogGain", t.fixedFrogGain)
+                    .put("movableFrogGain", t.movableFrogGain).put("weldGain", t.weldGain)
+                    .put("wheelFlatGain", t.wheelFlatGain).put("genericGain", t.genericGain)
+                    .put("provenance", t.provenance.name()).put("provenanceNote", t.provenanceNote));
+        }
+        root.put("trackAcoustics", tracks);
+        JsonNode brakes = JsonNode.object();
+        for (BrakeAcousticProfile b : p.brakes.values()) {
+            brakes.put(b.profileId, JsonNode.object()
+                    .put("type", b.type.name()).put("actuator", b.actuator.name())
+                    .put("discRadiusM", b.discRadiusM).put("wheelRadiusM", b.wheelRadiusM)
+                    .put("referencePowerW", b.referencePowerW).put("frictionGain", b.frictionGain)
+                    .put("squealGain", b.squealGain).put("groanGain", b.groanGain)
+                    .put("squealRatePerSecond", b.squealRatePerSecond).put("actuatorGain", b.actuatorGain)
+                    .put("provenance", b.provenance.name()).put("provenanceNote", b.provenanceNote));
+        }
+        root.put("brakes", brakes);
+
         JsonNode bogies = JsonNode.object();
         for (BogieAcousticProfile b : p.bogies.values()) {
             bogies.put(b.profileId, JsonNode.object()
@@ -600,6 +677,7 @@ public final class ProfileLoader {
                     .put("gearboxProfileRef", b.gearboxProfileRef)
                     .put("mechanicalProfileRef", b.mechanicalProfileRef)
                     .put("wheelRailProfileRef", b.wheelRailProfileRef)
+                    .put("brakeProfileRef", b.brakeProfileRef)
                     .put("aeroProfileRef", b.aeroProfileRef)
                     .put("radiationGain", b.radiationGain)
                     .put("directivityForwardBias", b.directivityForwardBias)
@@ -635,6 +713,11 @@ public final class ProfileLoader {
         }
         root.put("carbodies", cars);
 
+        if (p.wheelRailImpact != null) {
+            root.put("wheelRailImpact", JsonNode.object().put("masterGain", p.wheelRailImpact.masterGain)
+                    .put("provenance", p.wheelRailImpact.provenance.name())
+                    .put("provenanceNote", p.wheelRailImpact.provenanceNote));
+        }
         ExteriorLineSourceConfig e = p.exterior;
         root.put("exterior", JsonNode.object()
                 .put("vvvfAggregationEnabled", e.vvvfAggregationEnabled)

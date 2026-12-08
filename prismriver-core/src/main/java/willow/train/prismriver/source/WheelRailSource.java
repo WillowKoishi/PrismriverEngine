@@ -15,8 +15,6 @@ public final class WheelRailSource {
     private final BiquadFilter midFilter = new BiquadFilter();
     private final BiquadFilter highFilter = new BiquadFilter();
     private final BiquadFilter flangeScrapeFilter = new BiquadFilter();
-    private float distanceAccumMeters = 0.0f;
-    private float jointEnv = 0.0f;
 
     // Curve flange squeal inharmonic wheel-web modal oscillators + chaotic shimmer LFO
     private float flangePhase1 = 0.0f;
@@ -68,10 +66,6 @@ public final class WheelRailSource {
         }
 
         float invSr = 1.0f / sampleRate;
-        float jointSpacing = Math.max(5.0f, profile.railJointSpacingMeters);
-        float jointStrength = profile.railJointStrength * FastMath.clamp(speedMps / 25.0f, 0.0f, 1.0f);
-        float decay = (float) Math.exp(-invSr / 0.014f);
-
         float lg = profile.lowBandGain;
         float mg = profile.midBandGain;
         float hg = profile.highBandGain;
@@ -80,21 +74,12 @@ public final class WheelRailSource {
         float f3Base = profile.flangeSquealFreq3Hz;
 
         for (int i = 0; i < frames; i++) {
-            distanceAccumMeters += speedMps * invSr;
-            if (distanceAccumMeters >= jointSpacing) {
-                float jitter = noise.nextWhite();
-                distanceAccumMeters -= jointSpacing * (1.0f + 0.035f * jitter);
-                float strikeScale = 0.75f + 0.30f * Math.abs(jitter);
-                jointEnv = Math.min(1.0f, jointEnv + jointStrength * strikeScale);
-            }
             float p = noise.nextPink();
             float w = noise.nextWhite();
             float lo = lowFilter.processSample(p) * lg;
             float mi = midFilter.processSample(p) * mg;
             float hi = highFilter.processSample(w) * hg;
-            float click = jointEnv * (noise.nextBrown() * 1.8f + lo * 0.8f);
-            jointEnv *= decay;
-            float sample = (lo + mi + hi + click) * amp;
+            float sample = (lo + mi + hi) * amp;
 
             if (hasFlange) {
                 // Organic stick-slip flange squeal with dual-LFO pitch/amplitude instability
@@ -122,7 +107,6 @@ public final class WheelRailSource {
             }
             outBuffer[i] = sample;
         }
-        jointEnv = FastMath.flushDenormal(jointEnv);
         lowFilter.flushState();
         midFilter.flushState();
         highFilter.flushState();

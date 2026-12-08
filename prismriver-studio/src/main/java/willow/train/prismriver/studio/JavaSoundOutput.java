@@ -57,6 +57,9 @@ public final class JavaSoundOutput implements AutoCloseable {
         // prevents Windows DirectSound/WASAPI underrun crackles during heavy Swing spectrogram repaints
         int lineBufBytes = blockFrames * 4 * 12;
         line.open(fmt, lineBufBytes);
+        // Producer snapshots arrive on a ~16 ms UI timer; preserve a margin while PCM is queued ahead.
+        long queueNanos = Math.round((line.getBufferSize() / 4.0) * 1_000_000_000.0 / sr);
+        renderer.setEventSchedulingDelayNanos(queueNanos + 50_000_000L);
         byte[] prefill = new byte[blockFrames * 4 * 4];
         line.write(prefill, 0, prefill.length);
         line.start();
@@ -109,5 +112,6 @@ public final class JavaSoundOutput implements AutoCloseable {
             } catch (Throwable ignored) {}
             line = null;
         }
+        renderer.setEventSchedulingDelayNanos(0);
     }
 }

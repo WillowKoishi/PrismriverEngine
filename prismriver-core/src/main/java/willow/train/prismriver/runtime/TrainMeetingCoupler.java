@@ -32,6 +32,12 @@ public final class TrainMeetingCoupler implements AudioBlockRenderer {
     private final PrismriverEngine hostEngine;
     private final PrismriverEngine oncomingEngine;
 
+    @Override
+    public void setEventSchedulingDelayNanos(long delayNanos) {
+        hostEngine.setEventSchedulingDelayNanos(delayNanos);
+        oncomingEngine.setEventSchedulingDelayNanos(delayNanos);
+    }
+
     private final float[] hostL;
     private final float[] hostR;
     private final float[] oncL;

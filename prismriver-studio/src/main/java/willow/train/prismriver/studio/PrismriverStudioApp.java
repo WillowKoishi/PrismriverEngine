@@ -650,7 +650,51 @@ public final class PrismriverStudioApp extends JFrame {
         blowerChk.addActionListener(e -> engine.setTractionBlowerEnabled(blowerChk.isSelected()));
         gc.gridx = 1; gc.gridy = row++; p.add(blowerChk, gc);
 
-        JButton switchBtn = makeButton("过道岔冲击", BG_CARD);
+        gc.gridwidth = 2; gc.gridx = 0; gc.gridy = row++;
+        JCheckBox jointChk = makeCheckBox("演示：25 m 有缝轨道（按轮对位置触发）", simulator.virtualJointTrackEnabled);
+        jointChk.addActionListener(e -> simulator.virtualJointTrackEnabled = jointChk.isSelected());
+        p.add(jointChk, gc);
+        gc.gridy = row++;
+        JCheckBox frictionChk = makeCheckBox("手动摩擦制动（独立于牵引模式）", simulator.manualFrictionEnabled);
+        frictionChk.addActionListener(e -> simulator.manualFrictionEnabled = frictionChk.isSelected());
+        p.add(frictionChk, gc);
+        JLabel forceLbl = makeMutedLabel("手动实际摩擦力：30 kN / 转向架");
+        gc.gridy = row++; p.add(forceLbl, gc);
+        JSlider forceSlider = makeSlider(0, 100, 30);
+        forceSlider.addChangeListener(e -> { simulator.manualFrictionForceN = forceSlider.getValue() * 1000.0f;
+            forceLbl.setText("手动实际摩擦力：" + forceSlider.getValue() + " kN / 转向架"); });
+        gc.gridy = row++; p.add(forceSlider, gc);
+        JLabel valveLbl = makeMutedLabel("手动阀门排气：0%");
+        gc.gridy = row++; p.add(valveLbl, gc);
+        JSlider valveSlider = makeSlider(0, 100, 0);
+        valveSlider.addChangeListener(e -> { simulator.manualValveExhaust = valveSlider.getValue() * .01f;
+            valveLbl.setText("手动阀门排气：" + valveSlider.getValue() + "%"); });
+        gc.gridy = row++; p.add(valveSlider, gc);
+        gc.gridwidth = 1;
+
+        VehiclePreset impactPreset = engine.getPreset();
+        if (impactPreset != null) {
+            if (impactPreset.wheelRailImpact == null) {
+                impactPreset.wheelRailImpact = new willow.train.prismriver.profile.WheelRailImpactProfile();
+                MechanicalAcousticProfile legacy = impactPreset.getFallbackMechanical();
+                if (legacy != null) impactPreset.wheelRailImpact.masterGain = legacy.switchImpactGain;
+            }
+            gc.gridwidth = 2; gc.gridx = 0; gc.gridy = row++;
+            JLabel impactLbl = makeMutedLabel(String.format("撞轨声增益：%.0f%%", impactPreset.wheelRailImpact.masterGain * 100));
+            p.add(impactLbl, gc);
+            JSlider impactSlider = makeSlider(0, 300, Math.round(impactPreset.wheelRailImpact.masterGain * 100));
+            impactSlider.addChangeListener(e -> {
+                VehiclePreset current = engine.getPreset();
+                if (current != null) {
+                    if (current.wheelRailImpact == null) current.wheelRailImpact = new willow.train.prismriver.profile.WheelRailImpactProfile();
+                    current.wheelRailImpact.masterGain = impactSlider.getValue() * .01f;
+                }
+                impactLbl.setText("撞轨声增益：" + impactSlider.getValue() + "%");
+            });
+            gc.gridy = row++; p.add(impactSlider, gc); gc.gridwidth = 1;
+        }
+
+        JButton switchBtn = makeButton("单次道岔演示冲击", BG_CARD);
         switchBtn.addActionListener(e -> engine.triggerSwitchImpact(1.0f));
         gc.gridx = 0; gc.gridy = row; p.add(switchBtn, gc);
 
@@ -1377,6 +1421,7 @@ public final class PrismriverStudioApp extends JFrame {
             case AERODYNAMIC -> "气动风噪";
             case AUXILIARY -> "客室空调";
             case AMBIENT -> "环境声景";
+            case BRAKE -> "制动摩擦与阀门";
         };
     }
 

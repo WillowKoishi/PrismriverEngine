@@ -76,3 +76,7 @@ $env:JAVA_HOME = "C:\Program Files\Microsoft\jdk-21.0.9.10-hotspot"
 | **[MC 模组完整接入指南](docs/MC_MOD_INTEGRATION_GUIDE.md)** | Minecraft 模组开发者 | 从 Gradle 打包、单位/坐标系约定、零分配快照、OpenAL 宿主线程到多车交会与实机验收全流程 |
 | **[NeoForge 快速接入速查](docs/NEOFORGE_INTEGRATION.md)** | Minecraft 模组开发者 | 精简版 Jar-in-Jar 与 OpenAL `HOST_MANAGED` 速查代码片段 |
 | **[CRH380AL-6041L 内置预设](prismriver-core/src/main/resources/presets/crh380al_6041l.json)** | 车型配置维护者 | 完整 JSON 预设范例与 `provenance` 溯源标注 |
+
+## 轮轨冲击与制动声接入
+
+真实轮对事件、摩擦制动与阀门状态的单位、线程约束、旧预设迁移及已知限制见[轮轨冲击与制动声接入说明](docs/WHEEL_RAIL_BRAKE_AUDIO.md)。

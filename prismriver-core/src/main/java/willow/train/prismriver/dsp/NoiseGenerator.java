@@ -11,7 +11,11 @@ public final class NoiseGenerator {
     private float p0, p1, p2, p3, p4, p5, p6;
     private float brown;
 
-    public NoiseGenerator(long seed) {
+    public NoiseGenerator(long seed) { reset(seed); }
+
+    /** Reseed a preallocated voice when its stable source identity changes. */
+    public void reset(long seed) {
+        p0 = p1 = p2 = p3 = p4 = p5 = p6 = brown = 0;
         long z = seed;
         s0 = (int) mix64(z += 0x9E3779B97F4A7C15L);
         s1 = (int) mix64(z += 0x9E3779B97F4A7C15L);

@@ -83,6 +83,7 @@ public final class OpenAlStreamingOutput implements AutoCloseable {
     private final AtomicReference<State> state = new AtomicReference<>(State.UNINITIALIZED);
     private final AtomicLong errorCount = new AtomicLong(0);
     private final AtomicLong underrunCount = new AtomicLong(0);
+    private volatile float queuedAudioUpperBoundMs = 0;
     private volatile boolean paused = false;
     private volatile float outputGain = 1.0f;
     private volatile boolean usingFloat32 = false;
@@ -145,6 +146,8 @@ public final class OpenAlStreamingOutput implements AutoCloseable {
     public int getFramesPerAlBuffer() { return framesPerAlBuffer; }
     public long getErrorCount() { return errorCount.get(); }
     public long getUnderrunCount() { return underrunCount.get(); }
+    /** Queued sample duration upper bound, excluding device latency and current-buffer playback offset. */
+    public float getQueuedAudioUpperBoundMs() { return queuedAudioUpperBoundMs; }
     public String getLastErrorMessage() { return lastErrorMessage; }
     public int getLastAlErrorCode() { return lastAlErrorCode; }
     public long getOwningThreadId() { return owningThreadId; }
@@ -298,6 +301,8 @@ public final class OpenAlStreamingOutput implements AutoCloseable {
             al.alSourcef(createdSource, OpenAlBindings.AL_ROLLOFF_FACTOR, 0.0f);
             al.alSourcef(createdSource, OpenAlBindings.AL_GAIN, paused ? 0.0f : outputGain);
 
+            long queueNanos = Math.round(bufferCount * (double) framesPerAlBuffer * 1_000_000_000.0 / renderer.getConfig().sampleRate);
+            renderer.setEventSchedulingDelayNanos(queueNanos + 50_000_000L);
             createdBuffers = new int[bufferCount];
             for (int i = 0; i < bufferCount; i++) {
                 int bufId = al.alGenBuffers();
@@ -314,9 +319,12 @@ public final class OpenAlStreamingOutput implements AutoCloseable {
             checkAlError("initOpenAlResources");
             this.sourceId = createdSource;
             this.bufferIds = createdBuffers;
+            queuedAudioUpperBoundMs = bufferCount * framesPerAlBuffer * 1000.0f / renderer.getConfig().sampleRate;
         } catch (Throwable t) {
             // Strict partial-initialization rollback on the same owning thread
             rollbackPartialInit(createdSource, createdBuffers);
+            renderer.setEventSchedulingDelayNanos(0);
+            queuedAudioUpperBoundMs = 0;
             this.sourceId = 0;
             this.bufferIds = null;
             this.owningThreadId = -1L;
@@ -360,7 +368,7 @@ public final class OpenAlStreamingOutput implements AutoCloseable {
     }
 
     private int serviceOnceInternal() {
-        if (sourceId == 0) return 0;
+        if (sourceId == 0) { queuedAudioUpperBoundMs = 0; return 0; }
         al.alSourcef(sourceId, OpenAlBindings.AL_GAIN, paused ? 0.0f : outputGain);
 
         int alState = al.alGetSourcei(sourceId, OpenAlBindings.AL_SOURCE_STATE);
@@ -390,6 +398,8 @@ public final class OpenAlStreamingOutput implements AutoCloseable {
             }
             al.alSourcePlay(sourceId);
         }
+        int queued = al.alGetSourcei(sourceId, OpenAlBindings.AL_BUFFERS_QUEUED);
+        queuedAudioUpperBoundMs = Math.max(0, queued) * framesPerAlBuffer * 1000.0f / renderer.getConfig().sampleRate;
         state.set(State.RUNNING);
         checkAlError("serviceOnce");
         return refilled;
@@ -458,6 +468,8 @@ public final class OpenAlStreamingOutput implements AutoCloseable {
     }
 
     private void safeDisposeInternal() {
+        renderer.setEventSchedulingDelayNanos(0);
+        queuedAudioUpperBoundMs = 0;
         if (sourceId != 0) {
             try {
                 al.alSourceStop(sourceId);

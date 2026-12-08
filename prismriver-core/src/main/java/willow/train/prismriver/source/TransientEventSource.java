@@ -21,13 +21,10 @@ public final class TransientEventSource {
     private final NoiseGenerator noise;
     private final BiquadFilter compBodyFilter = new BiquadFilter();
     private final BiquadFilter exhaustFilter = new BiquadFilter();
-    private final BiquadFilter switchLowFilter = new BiquadFilter();
-    private final BiquadFilter switchHighFilter = new BiquadFilter();
     private final BiquadFilter arcSparkFilter = new BiquadFilter();
     private final BiquadFilter portalBoomFilter = new BiquadFilter();
 
     // Sequence trackers for lock-free monotonic event triggers
-    private int lastSwitchSeq = 0;
     private int lastArcSeq = 0;
     private int lastPortalSeq = 0;
     private EnvironmentType lastEnvType = null;
@@ -37,12 +34,6 @@ public final class TransientEventSource {
     private float compressorSpin = 0.0f; // 0..1
     private float compressorPhase = 0.0f;
     private float exhaustEnv = 0.0f;
-
-    // 2. Rail switch double-axle impact state
-    private float switchEnv1 = 0.0f;
-    private float switchEnv2 = 0.0f;
-    private float switchDelayTimerSec = -1.0f;
-    private float switchPendingIntensity = 0.0f;
 
     // 3. Pantograph detachment arc state
     private float arcEnv = 0.0f;
@@ -85,16 +76,6 @@ public final class TransientEventSource {
         float blockDur = frames * invSr;
 
         // Detect new monotonic triggers
-        if (events.switchImpactSeq != lastSwitchSeq) {
-            lastSwitchSeq = events.switchImpactSeq;
-            float inten = FastMath.clamp(events.switchImpactIntensity, 0.2f, 1.5f);
-            switchEnv1 = Math.min(1.5f, switchEnv1 + inten);
-            // Second axle on same bogie (~2.5 m wheelbase) hits shortly after
-            float effSpeed = Math.max(8.0f, trainSpeedMps);
-            switchDelayTimerSec = FastMath.clamp(2.5f / effSpeed, 0.025f, 0.28f);
-            switchPendingIntensity = inten * 0.88f;
-        }
-
         if (events.pantographArcSeq != lastArcSeq) {
             lastArcSeq = events.pantographArcSeq;
             if (pantographPresent || lisType == ListenerType.EXTERIOR) {
@@ -162,29 +143,22 @@ public final class TransientEventSource {
         float compGain = (mechProf != null ? mechProf.airCompressorGain : 0.24f) * mechBusGain * interiorScale;
         float compBaseHz = (mechProf != null ? mechProf.airCompressorPulseHz : 46.0f) * (0.45f + 0.55f * compressorSpin);
         float exhGain = (mechProf != null ? mechProf.compressorExhaustGain : 0.42f) * mechBusGain * interiorScale;
-        float swGain = (mechProf != null ? mechProf.switchImpactGain : 0.58f) * mechBusGain * (lisType == ListenerType.EXTERIOR ? 1.0f : 0.65f);
         float arcGain = (ambProf != null ? ambProf.pantographArcGain : 0.55f) * ambientBusGain * (lisType == ListenerType.EXTERIOR ? 1.0f : 0.48f);
         float boomGain = (ambProf != null ? ambProf.tunnelPortalBoomGain : 0.65f) * ambientBusGain;
 
         boolean anyComp = compressorSpin > 1.0e-3f && compGain > 1.0e-4f;
         boolean anyExh = exhaustEnv > 1.0e-3f && exhGain > 1.0e-4f;
-        boolean anySw = (switchEnv1 > 1.0e-3f || switchEnv2 > 1.0e-3f || switchDelayTimerSec > 0.0f) && swGain > 1.0e-4f;
         boolean anyArc = (arcEnv > 1.0e-3f || arcBurstTimer > 0.0f) && arcGain > 1.0e-4f;
         boolean anyBoom = (portalBoomEnv > 1.0e-4f || portalBoomTarget > 1.0e-4f) && boomGain > 1.0e-4f;
 
-        if (!anyComp && !anyExh && !anySw && !anyArc && !anyBoom) return;
+        if (!anyComp && !anyExh && !anyArc && !anyBoom) return;
 
         if (anyComp) compBodyFilter.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, 260.0f, 1.3f, 0.0f);
         if (anyExh) exhaustFilter.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, 2400.0f, 0.85f, 0.0f);
-        if (anySw) {
-            switchLowFilter.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, 135.0f, 1.5f, 0.0f);
-            switchHighFilter.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, 1650.0f, 1.8f, 0.0f);
-        }
         if (anyArc) arcSparkFilter.configure(BiquadFilter.FilterType.HIGHPASS, sampleRate, 1900.0f, 0.9f, 0.0f);
         if (anyBoom) portalBoomFilter.configure(BiquadFilter.FilterType.LOWPASS, sampleRate, 92.0f, 0.8f, 0.0f);
 
         float exhDecay = (float) Math.exp(-invSr / 0.24f);
-        float swDecay = (float) Math.exp(-invSr / 0.032f);
         float arcDecay = (float) Math.exp(-invSr / 0.022f);
         float boomDecay = (float) Math.exp(-invSr / 0.19f);
         float boomAttackFollow = 1.0f - (float) Math.exp(-invSr / 0.028f); // smooth 28 ms pressure swell attack
@@ -210,25 +184,6 @@ public final class TransientEventSource {
                 float hiss = exhaustFilter.processSample(noise.nextWhite()) * exhaustEnv * exhGain;
                 mechOut += hiss;
                 exhaustEnv *= exhDecay;
-            }
-
-            // 2. Rail switch double-axle clack
-            if (anySw) {
-                if (switchDelayTimerSec > 0.0f) {
-                    switchDelayTimerSec -= invSr;
-                    if (switchDelayTimerSec <= 0.0f) {
-                        switchEnv2 = Math.min(1.5f, switchEnv2 + switchPendingIntensity);
-                    }
-                }
-                float totalSw = switchEnv1 + switchEnv2;
-                if (totalSw > 1.0e-4f) {
-                    float w = noise.nextWhite();
-                    float thump = switchLowFilter.processSample(w) * 1.4f;
-                    float clack = switchHighFilter.processSample(w) * 0.75f;
-                    mechOut += (thump + clack) * totalSw * swGain;
-                    switchEnv1 *= swDecay;
-                    switchEnv2 *= swDecay;
-                }
             }
 
             // 3. Pantograph detachment arc
@@ -271,8 +226,6 @@ public final class TransientEventSource {
         }
 
         exhaustEnv = FastMath.flushDenormal(exhaustEnv);
-        switchEnv1 = FastMath.flushDenormal(switchEnv1);
-        switchEnv2 = FastMath.flushDenormal(switchEnv2);
         arcEnv = FastMath.flushDenormal(arcEnv);
         portalBoomTarget = FastMath.flushDenormal(portalBoomTarget);
         portalBoomEnv = FastMath.flushDenormal(portalBoomEnv);
@@ -280,8 +233,6 @@ public final class TransientEventSource {
         busPeaks[ambBusIdx] = ambPk;
         compBodyFilter.flushState();
         exhaustFilter.flushState();
-        switchLowFilter.flushState();
-        switchHighFilter.flushState();
         arcSparkFilter.flushState();
         portalBoomFilter.flushState();
     }

@@ -30,7 +30,16 @@ public final class TripleBufferSnapshotExchange {
      * Writer (Game Thread): obtains the private writable snapshot slot.
      */
     public AudioSnapshot beginWrite() {
-        return slots[writeIndex];
+        AudioSnapshot slot = slots[writeIndex];
+        // New optional fields must not leak from a previously used triple-buffer slot.
+        for (int i = 0; i < slot.bogies.length; i++) {
+            slot.bogies[i].brake.reset();
+            slot.bogies[i].stableId = 0;
+        }
+        for (int i = 0; i < slot.carriages.length; i++) slot.carriages[i].brakeActuator.reset();
+        slot.sessionEpoch = 0;
+        slot.simulationPaused = false;
+        return slot;
     }
 
     /**

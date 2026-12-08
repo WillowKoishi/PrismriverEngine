@@ -268,7 +268,7 @@
       "midBandGain": 0.34,
       "highBandGain": 0.17,
       "railJointSpacingMeters": 25.0,
-      "railJointStrength": 0.08,
+      "railJointStrength": 0.0,
       "flangeSquealGain": 0.36,
       "flangeSquealFreq1Hz": 2680.0,
       "flangeSquealFreq2Hz": 3940.0,
@@ -328,6 +328,21 @@
       "provenanceNote": "Optional roof pantograph aero wake + vortex shedding narrowband component; only generated on cars equipped with pantographs."
     }
   },
+  "wheelRailImpact": {
+    "masterGain": 1.35,
+    "provenance": "ESTIMATED",
+    "provenanceNote": "Low-frequency-dominant prototype; louder mix requested during listening, not calibrated to a measured train."
+  },
+  "brakes": {
+    "estimated_disc_brake": {
+      "type": "DISC", "actuator": "PNEUMATIC",
+      "discRadiusM": 0.25, "wheelRadiusM": 0.43, "referencePowerW": 500000.0,
+      "frictionGain": 0.10, "squealGain": 0.025, "groanGain": 0.025,
+      "squealRatePerSecond": 0.35, "actuatorGain": 0.10,
+      "provenance": "ESTIMATED",
+      "provenanceNote": "Demonstration parameters, not measured CRH380AL data."
+    }
+  },
   "bogies": {
     "crh380al_powered_bogie": {
       "motorCount": 2,
@@ -335,6 +350,7 @@
       "gearboxProfileRef": "crh380al_helical_gearbox",
       "mechanicalProfileRef": "crh380al_motor_mech",
       "wheelRailProfileRef": "crh380al_highspeed_wheelrail",
+      "brakeProfileRef": "estimated_disc_brake",
       "aeroProfileRef": "crh380al_bogie_aero",
       "radiationGain": 1.0,
       "directivityForwardBias": 0.10,
@@ -347,6 +363,7 @@
       "gearboxProfileRef": null,
       "mechanicalProfileRef": null,
       "wheelRailProfileRef": "crh380al_highspeed_wheelrail",
+      "brakeProfileRef": "estimated_disc_brake",
       "aeroProfileRef": "crh380al_bogie_aero",
       "radiationGain": 0.85,
       "directivityForwardBias": 0.05,
@@ -359,6 +376,7 @@
       "gearboxProfileRef": "crh380al_helical_gearbox",
       "mechanicalProfileRef": "crh380al_motor_mech",
       "wheelRailProfileRef": "crh380al_highspeed_wheelrail",
+      "brakeProfileRef": "estimated_disc_brake",
       "aeroProfileRef": "crh380al_bogie_aero",
       "radiationGain": 1.0,
       "directivityForwardBias": 0.10,

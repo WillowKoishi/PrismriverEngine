@@ -14,6 +14,9 @@ public final class AudioSnapshot {
 
     public int carriageCount;
     public int bogieCount;
+    /** Increment on world change, relocation or simulation clock reset. */
+    public long sessionEpoch;
+    public boolean simulationPaused;
     public long topologyVersion;
     public long timestampNanos;
     public float trainSpeedMps;

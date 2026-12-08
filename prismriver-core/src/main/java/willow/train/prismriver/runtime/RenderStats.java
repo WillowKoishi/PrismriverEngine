@@ -19,6 +19,8 @@ public final class RenderStats {
 
     public volatile long totalBlocksRendered = 0;
     public volatile long underrunCount = 0;
+    public volatile long impactEventsRendered, impactEventsLate, impactEventsDuplicate, impactEventsCulled, impactVoiceOverflows, impactVoiceSteals;
+    public volatile int activeImpactVoices, impactQueueHighWater;
     public volatile float lastBlockMs = 0.0f;
     public volatile String activeModulationStage = "OFF";
     public volatile ListenerType activeListenerType = ListenerType.PASSENGER_CABIN;

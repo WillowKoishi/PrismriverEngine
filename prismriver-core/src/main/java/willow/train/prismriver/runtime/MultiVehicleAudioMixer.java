@@ -25,6 +25,7 @@ public final class MultiVehicleAudioMixer implements AudioBlockRenderer {
     private final AtomicLong underrunCount = new AtomicLong(0);
     private volatile PrismriverEngine[] engines = new PrismriverEngine[0];
     private volatile float masterGain = 1.0f;
+    private volatile long eventSchedulingDelayNanos;
 
     public MultiVehicleAudioMixer(AudioConfig config, float limiterThreshold) {
         this.config = config;
@@ -41,6 +42,12 @@ public final class MultiVehicleAudioMixer implements AudioBlockRenderer {
     @Override
     public void recordOutputUnderrun() {
         underrunCount.incrementAndGet();
+    }
+
+    @Override
+    public void setEventSchedulingDelayNanos(long delayNanos) {
+        eventSchedulingDelayNanos = Math.max(0, delayNanos);
+        for (PrismriverEngine engine : engines) engine.setEventSchedulingDelayNanos(eventSchedulingDelayNanos);
     }
 
     public long getUnderrunCount() {
@@ -83,6 +90,7 @@ public final class MultiVehicleAudioMixer implements AudioBlockRenderer {
             }
             // Only the primary active vehicle renders the shared stationary natural wind / open-field floor
             eng.setSharedEnvironmentBedEnabled(idx == 0);
+            eng.setEventSchedulingDelayNanos(eventSchedulingDelayNanos);
             copy[idx++] = eng;
         }
         this.engines = copy;

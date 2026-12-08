@@ -91,3 +91,7 @@ sceneMixer.setEngines(trainA, trainB); // 自动去重共享环境底噪并校�
 
 OpenAlStreamingOutput openAlOutput = new OpenAlStreamingOutput(sceneMixer, LwjglOpenAlBindings.create());
 ```
+
+## 轮轨冲击与制动声接入
+
+真实轮对事件、摩擦制动与阀门状态的单位、线程约束、旧预设迁移及已知限制见[轮轨冲击与制动声接入说明](WHEEL_RAIL_BRAKE_AUDIO.md)。

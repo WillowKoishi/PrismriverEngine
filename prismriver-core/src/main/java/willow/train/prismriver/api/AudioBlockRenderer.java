@@ -17,6 +17,9 @@ public interface AudioBlockRenderer {
 
     void renderBlock(float[] interleavedStereoOut, int frames);
 
+    /** Output backend's event-scheduling lookback, including its queued PCM and producer tick margin. */
+    default void setEventSchedulingDelayNanos(long delayNanos) {}
+
     /**
      * Optional notification from an output backend when a hardware/OpenAL underrun occurs.
      * Implementations that track engine-level {@code RenderStats} may increment their underrun counter.

@@ -1,6 +1,8 @@
 package willow.train.prismriver.runtime;
 
 import willow.train.prismriver.api.AcousticEventState;
+import willow.train.prismriver.api.AcousticEventQueue;
+import willow.train.prismriver.api.WheelRailImpactEvent;
 import willow.train.prismriver.api.AudioBlockRenderer;
 import willow.train.prismriver.api.AudioConfig;
 import willow.train.prismriver.api.DopplerMode;
@@ -22,6 +24,8 @@ import willow.train.prismriver.propagation.CabinTransfer;
 import willow.train.prismriver.propagation.DriverCabTransfer;
 import willow.train.prismriver.propagation.FiniteLineSource;
 import willow.train.prismriver.source.AmbientSource;
+import willow.train.prismriver.source.BrakeSourceRouter;
+import willow.train.prismriver.source.WheelRailImpactSource;
 import willow.train.prismriver.source.TransientEventSource;
 
 import java.util.List;
@@ -78,6 +82,10 @@ public final class PrismriverEngine implements AudioBlockRenderer {
     private final FiniteLineSource exteriorLineSource;
     private final AmbientSource ambientSource;
     private final TransientEventSource transientEvents;
+    private final AcousticEventQueue impactEvents;
+    private final WheelRailImpactSource impactSource;
+    private final BrakeSourceRouter brakeSources;
+    private int lastLegacySnapshotSwitch, lastLegacyDirectSwitch;
     private final SoftLimiter safetyLimiter;
     private final RenderStats stats = new RenderStats();
 
@@ -153,6 +161,12 @@ public final class PrismriverEngine implements AudioBlockRenderer {
      * while reusing the same seed reproduces identical output deterministically.
      */
     public PrismriverEngine(AudioConfig config, VehiclePreset preset, VehicleAcousticGraph graph, long instanceSeed) {
+        this(config, preset, graph, instanceSeed, 1024, 16);
+    }
+
+    /** Configures bounded SPSC queue and impact voice capacity at construction time. */
+    public PrismriverEngine(AudioConfig config, VehiclePreset preset, VehicleAcousticGraph graph, long instanceSeed,
+                            int eventQueueCapacity, int impactVoiceCount) {
         long seedMix = instanceSeed * 0x9E3779B97F4A7C15L;
         this.config = config;
         this.activePreset = preset;
@@ -165,6 +179,9 @@ public final class PrismriverEngine implements AudioBlockRenderer {
                 config.speedOfSoundMps, instanceSeed);
         this.ambientSource = new AmbientSource(21001L ^ seedMix);
         this.transientEvents = new TransientEventSource(22003L ^ seedMix);
+        this.impactEvents = new AcousticEventQueue(eventQueueCapacity);
+        this.impactSource = new WheelRailImpactSource(config.sampleRate, config.speedOfSoundMps, impactVoiceCount, config.maxCarriages, 23003L ^ seedMix);
+        this.brakeSources = new BrakeSourceRouter(config.sampleRate, config.maxCarriages, 24001L ^ seedMix);
         this.safetyLimiter = new SoftLimiter(preset != null ? preset.tuning.limiterThreshold : 0.92f);
         this.stereoReverb = new StereoReverb(config.sampleRate);
 
@@ -185,8 +202,13 @@ public final class PrismriverEngine implements AudioBlockRenderer {
     public AudioConfig getConfig() { return config; }
     @Override
     public void recordOutputUnderrun() { stats.incrementUnderruns(); }
+    @Override
+    public void setEventSchedulingDelayNanos(long delayNanos) { impactSource.setEventSchedulingDelayNanos(delayNanos); }
     public VehiclePreset getPreset() { return activePreset; }
     public RenderStats getStats() { return stats; }
+    /** Single game-thread producer; events must be ordered by timestamp within an epoch. */
+    public boolean offerWheelRailImpact(WheelRailImpactEvent event) { return impactEvents.offer(event); }
+    public AcousticEventQueue getImpactEventQueue() { return impactEvents; }
     public FiniteLineSource getExteriorLineSource() { return exteriorLineSource; }
 
     /**
@@ -295,9 +317,9 @@ public final class PrismriverEngine implements AudioBlockRenderer {
         return directCurveFlangeIntensity;
     }
 
-    /** Trigger a double-bogie rail switch / frog mechanical clack. */
+    /** Legacy demonstration: trigger one generic frog impact at the listener, not a real wheelset crossing. */
     public void triggerSwitchImpact(float intensity) {
-        this.directSwitchIntensity = FastMath.clamp(intensity, 0.2f, 1.5f);
+        this.directSwitchIntensity = FastMath.clamp(intensity, 0.0f, 1.5f);
         this.directSwitchSeq.incrementAndGet();
     }
 
@@ -566,7 +588,31 @@ public final class PrismriverEngine implements AudioBlockRenderer {
             }
             MechanicalAcousticProfile defaultMech = preset.getFallbackMechanical();
 
-            // Discrete/stateful events: air compressor, rail switch, pantograph arc, tunnel portal pressure + ear pressure
+            // Legacy counters have no individual timestamps or amplitudes; the real event queue does.
+            int snapshotSwitch = snap.events.switchImpactSeq;
+            if (snapshotSwitch != lastLegacySnapshotSwitch) {
+                lastLegacySnapshotSwitch = snapshotSwitch;
+                impactSource.triggerDemo(snap, snap.events.switchImpactIntensity, stats);
+            }
+            int directSwitch = directSwitchSeq.get();
+            if (directSwitch != lastLegacyDirectSwitch) {
+                int count = Math.min(32, Math.max(1, directSwitch - lastLegacyDirectSwitch));
+                lastLegacyDirectSwitch = directSwitch;
+                for (int i = 0; i < count; i++) impactSource.triggerDemo(snap, directSwitchIntensity, stats);
+            }
+            int wheelBus = SourceBus.WHEEL_RAIL.ordinal();
+            float wheelGain = effectiveMuted[wheelBus] ? 0 : effectiveBusGains[wheelBus];
+            float impactGain = preset.wheelRailImpact != null ? preset.wheelRailImpact.masterGain
+                    : (defaultMech != null ? defaultMech.switchImpactGain : .58f);
+            if (!Float.isFinite(impactGain)) impactGain = 0;
+            impactGain = Math.max(0, Math.min(4, impactGain));
+            impactSource.render(impactEvents, snap, topo, wheelGain, impactGain, mixL, mixR, blockBusPeaks,
+                    wheelBus, n, stats, preset);
+            int brakeBus = SourceBus.BRAKE.ordinal();
+            brakeSources.render(preset, snap, topo, effectiveMuted[brakeBus] ? 0 : effectiveBusGains[brakeBus],
+                    mixL, mixR, blockBusPeaks, brakeBus, n);
+
+            // Discrete/stateful events: compressor, pantograph arc, tunnel pressure and ear pressure
             transientEvents.processBlockAdd(mergedEvents, envType, lisType,
                     defaultMech, preset.ambient, snap.trainSpeedMps, pantoPresent,
                     mechBusGain, ambBusGain, mixL, mixR, blockBusPeaks,

@@ -35,9 +35,12 @@ public final class VehiclePreset {
     public final Map<String, MechanicalAcousticProfile> mechanicals = new LinkedHashMap<>();
     public final Map<String, WheelRailAcousticProfile> wheelRails = new LinkedHashMap<>();
     public final Map<String, AerodynamicAcousticProfile> aerodynamics = new LinkedHashMap<>();
+    public final Map<String, TrackAcousticProfile> trackAcoustics = new LinkedHashMap<>();
+    public final Map<String, BrakeAcousticProfile> brakes = new LinkedHashMap<>();
     public final Map<String, BogieAcousticProfile> bogies = new LinkedHashMap<>();
     public final Map<String, CarbodyAcousticProfile> carbodies = new LinkedHashMap<>();
 
+    public WheelRailImpactProfile wheelRailImpact; // null migrates the legacy switchImpactGain
     public ExteriorLineSourceConfig exterior = new ExteriorLineSourceConfig();
     public AmbientAcousticProfile ambient = new AmbientAcousticProfile("default_ambient");
     public TuningProfile tuning = new TuningProfile();
@@ -85,6 +88,8 @@ public final class VehiclePreset {
     public MechanicalAcousticProfile getMechanical(String id) { return id == null ? null : mechanicals.get(id); }
     public WheelRailAcousticProfile getWheelRail(String id) { return id == null ? null : wheelRails.get(id); }
     public AerodynamicAcousticProfile getAero(String id) { return id == null ? null : aerodynamics.get(id); }
+    public TrackAcousticProfile getTrackAcoustic(String id) { return id == null ? null : trackAcoustics.get(id); }
+    public BrakeAcousticProfile getBrake(String id) { return id == null ? null : brakes.get(id); }
     public BogieAcousticProfile getBogie(String id) { return id == null ? null : bogies.get(id); }
     public CarbodyAcousticProfile getCarbody(String id) { return id == null ? null : carbodies.get(id); }
 }

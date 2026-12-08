@@ -10,3 +10,18 @@ dependencies {
 application {
     mainClass = 'willow.train.prismriver.bench.PrismriverVerificationSuite'
 }
+
+tasks.register('verifyAcoustics', JavaExec) {
+    group = 'verification'
+    description = 'Isolated impact and brake DSP, timing, and compatibility checks'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'willow.train.prismriver.bench.AcousticVerificationSuite'
+}
+tasks.named('check') { dependsOn tasks.named('verifyAcoustics') }
+
+tasks.register('benchmarkAcoustics', JavaExec) {
+    group = 'verification'
+    description = 'Measure active brake and impact rendering under multi-train load'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'willow.train.prismriver.bench.AcousticLoadBenchmark'
+}

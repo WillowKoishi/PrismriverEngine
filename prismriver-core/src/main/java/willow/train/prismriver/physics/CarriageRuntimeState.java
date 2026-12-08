@@ -4,6 +4,7 @@ package willow.train.prismriver.physics;
  * Per-carriage runtime spatial state stored inside pre-allocated AudioSnapshot slots.
  */
 public final class CarriageRuntimeState {
+    public final BrakeActuatorRuntimeState brakeActuator = new BrakeActuatorRuntimeState();
     public int carriageIndex;
     public String carriageId;
     public String carbodyProfileId;
@@ -14,6 +15,7 @@ public final class CarriageRuntimeState {
     public float forwardX = 1.0f, forwardY = 0.0f, forwardZ = 0.0f;
 
     public void copyFrom(CarriageRuntimeState src) {
+        this.brakeActuator.copyFrom(src.brakeActuator);
         this.carriageIndex = src.carriageIndex;
         this.carriageId = src.carriageId;
         this.carbodyProfileId = src.carbodyProfileId;

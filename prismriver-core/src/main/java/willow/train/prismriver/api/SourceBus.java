@@ -7,7 +7,8 @@ public enum SourceBus {
     WHEEL_RAIL,
     AERODYNAMIC,
     AUXILIARY,
-    AMBIENT;
+    AMBIENT,
+    BRAKE;
 
     public static final int COUNT = values().length;
 }
