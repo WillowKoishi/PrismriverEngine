@@ -19,6 +19,10 @@ final class ExteriorSignals {
         final AerodynamicSource aero;
         final WheelRailSource wheel;
         final Region region;
+        final BiquadFilter tread = new BiquadFilter();
+        private final BiquadFilter roofWake = new BiquadFilter();
+        private final BiquadFilter roofEdge = new BiquadFilter();
+        private final BiquadFilter roofSpray = new BiquadFilter();
         final BiquadFilter bodyBand = new BiquadFilter();
         final BiquadFilter rumbleShelf = new BiquadFilter();
 
@@ -28,6 +32,27 @@ final class ExteriorSignals {
             history = new VariableDelayLine(capacity);
             aero = new AerodynamicSource(seed, region);
             wheel = region == Region.CAVITY ? new WheelRailSource(seed + 113) : null;
+        }
+
+        // Two scales of separated flow in the collector / fairing region.
+        // Frequencies scale as St * |U| / D. Effective St/D is estimated from
+        // the two moving spectral envelopes, not assigned to an individual rod.
+        // Scatter the existing turbulence before propagation. No independent
+        // trigger, oscillator or gain change on the rest of the train.
+        private void scatterRoof(float airSpeed, float scatter) {
+            float wake = FastMath.clamp(3.65f * airSpeed, 70, 650);
+            float edge = FastMath.clamp(71 * airSpeed, 1200, .36f * rate);
+            roofWake.configure(BiquadFilter.FilterType.BANDPASS, rate, wake, 5.6f, 0);
+            roofEdge.configure(BiquadFilter.FilterType.BANDPASS, rate, edge, 4.4f, 0);
+            roofSpray.configure(BiquadFilter.FilterType.BANDPASS, rate, 1.85f * edge, 2.1f, 0);
+            for (int i = 0; i < n; i++) {
+                float incident = scratch[i];
+                scratch[i] = incident + scatter * (9.0f * roofWake.processSample(incident)
+                        + 12.5f * roofEdge.processSample(incident) + 5f * roofSpray.processSample(incident));
+            }
+            roofWake.flushState();
+            roofEdge.flushState();
+            roofSpray.flushState();
         }
 
         void write(AerodynamicAcousticProfile air, WheelRailAcousticProfile rail,
@@ -55,11 +80,19 @@ final class ExteriorSignals {
                 };
                 rumbleShelf.configure(BiquadFilter.FilterType.LOWSHELF, rate, 170, .71f, shelf);
                 rumbleShelf.processBlockInPlace(scratch, n);
+                if (region == Region.ROOF && air.roofScatterGain > 0)
+                    scatterRoof(airSpeed, FastMath.clamp(air.roofScatterGain, 0, 1));
                 add(SourceBus.AERODYNAMIC, tunnelGain * preset.exterior.exteriorAeroGain * 0.24f);
             }
             if (wheel != null && rail != null && gain(SourceBus.WHEEL_RAIL) > 0) {
                 wheel.renderBlock(rail, snap.trainSpeedMps, snap.events.curveFlangeIntensity, scratch, n, rate, true);
-                add(SourceBus.WHEEL_RAIL, 0.40f * preset.exterior.exteriorWheelRailGain);
+                // Retain a moving wheel component against the fixed track field.
+                // The same sample still passes through retarded time and Doppler.
+                float v = Math.abs(snap.trainSpeedMps);
+                float moving = v * v / (v * v + 55 * 55);
+                tread.configure(BiquadFilter.FilterType.HIGHSHELF, rate, 1500, .74f, 14 * moving);
+                tread.processBlockInPlace(scratch, n);
+                add(SourceBus.WHEEL_RAIL, .40f * preset.exterior.exteriorWheelRailGain);
             }
             history.writeBlock(sum, n);
         }
@@ -67,6 +100,7 @@ final class ExteriorSignals {
 
     final class Drive {
         final ElectromagneticSource em;
+        private final MountRadiation mount = new MountRadiation(scratch.length);
         final GearboxSource gear;
         private long lastBlock = -1;
         private final UnderframeResponse bay = new UnderframeResponse();
@@ -82,12 +116,16 @@ final class ExteriorSignals {
         }
 
         void write(BogieAcousticProfile bp, MotorState state, float pitch, String carbodyId, long block) {
-            if (lastBlock != block - 1) bay.reset();
+            if (lastBlock != block - 1) {
+                bay.reset();
+            }
             lastBlock = block;
             Arrays.fill(sum, 0, n, 0);
+            CarbodyAcousticProfile body = preset.getCarbody(carbodyId);
+            if (body == null) body = preset.getFallbackCarbody();
             if (bp != null) {
                 if (gain(SourceBus.ELECTROMAGNETIC) > 0 && bp.motorProfileRef != null) {
-                    em.renderBlock(preset.getMotor(bp.motorProfileRef), state, scratch, n, rate, pitch);
+                    mount.render(em, preset.getMotor(bp.motorProfileRef), state, scratch, n, rate, pitch, body);
                     add(SourceBus.ELECTROMAGNETIC, .66f * motorWeight);
                 }
                 if (gain(SourceBus.GEARBOX) > 0 && bp.gearboxProfileRef != null) {
@@ -100,8 +138,7 @@ final class ExteriorSignals {
                     add(SourceBus.MOTOR_MECHANICAL, 0.64f * mechanicalWeight * preset.exterior.exteriorMechGain);
                 }
             }
-            CarbodyAcousticProfile body = preset.getCarbody(carbodyId);
-            bay.process(sum, n, rate, body != null ? body : preset.getFallbackCarbody());
+            bay.direct(sum, n, rate, body);
             history.writeBlock(sum, n);
         }
     }

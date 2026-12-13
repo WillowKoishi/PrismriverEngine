@@ -37,6 +37,8 @@ public final class ElectromagneticSource {
     private int prevStageIdx = -1;
     private float stageBlend = 1.0f; // 0 -> prevStage, 1 -> currentStage
     private float excitationEnv = 0.0f;
+    // Observation only. Each crossfade bank can contain a pure carrier.
+    private final int[] carrierSlots = {-1, -1};
     private float carrierDrift, driftTarget, windingMotion;
     private final BiquadFilter windingBand = new BiquadFilter();
     private float smoothedLoad, lastExcitedHz;
@@ -66,6 +68,7 @@ public final class ElectromagneticSource {
     public SpectralFrame evaluateSpectrum(MotorAcousticProfile profile, MotorState state,
                                           float blockDurationSeconds) {
         spectralFrame.clear();
+        carrierSlots[0] = carrierSlots[1] = -1;
         if (profile == null || state == null) {
             spectralFrame.activeStageId = "OFF";
             spectralFrame.activeStageIndex = -1;
@@ -190,7 +193,7 @@ public final class ElectromagneticSource {
         // Ease that cluster in as the sidebands separate, keeping their pitch trajectories.
         float separation = FastMath.clamp(fFund / 32, 0, 1);
         float stageG = gain * stage.stageGain * (.68f + .32f * separation * (2 - separation));
-        float carrier = stage.annotatedCarrierHz;
+        float carrier = stage.carrierAt(fFund);
         if (stage.mode == ModulationMode.ASYNCHRONOUS && stage.carrierSpreadHz > 0.0f) {
             carrier += stage.carrierSpreadHz * carrierDrift * 2.8f;
         }
@@ -209,6 +212,10 @@ public final class ElectromagneticSource {
             int slot = SpectralFrame.MAX_PARTIALS * (1 + (stageIndex & 1)) + i;
             float brightness = 1 / (1 + freq * freq / 5_760_000f);
             spectralFrame.addPartial(slot, freq, sb.amplitude * stageG * brightness);
+            if (stage.mode == ModulationMode.ASYNCHRONOUS &&
+                    sb.carrierMultiplier == 1 && sb.fundamentalMultiplier == 0) {
+                carrierSlots[stageIndex & 1] = slot;
+            }
         }
     }
 
@@ -240,6 +247,13 @@ public final class ElectromagneticSource {
     public void renderBlock(MotorAcousticProfile profile, MotorState state,
                             float[] outBuffer, int frames, float sampleRate,
                             float dopplerFactor) {
+        renderBlock(profile, state, outBuffer, frames, sampleRate, dopplerFactor, null);
+    }
+
+    /** Optionally observe the existing carrier waveforms for the acoustic transfer. */
+    public void renderBlock(MotorAcousticProfile profile, MotorState state,
+                            float[] outBuffer, int frames, float sampleRate, float dopplerFactor,
+                            OscillatorBank.Tap[] carrierTaps) {
         for (int i = 0; i < frames; i++) outBuffer[i] = 0.0f;
 
         float blockDur = frames / sampleRate;
@@ -249,7 +263,12 @@ public final class ElectromagneticSource {
         for (int i = 0; i < spectralFrame.count; i++) {
             oscBank.setTarget(spectralFrame.slots[i], spectralFrame.freqs[i] * dopplerFactor, spectralFrame.amps[i], sampleRate);
         }
-        oscBank.renderAdd(outBuffer, frames, sampleRate);
+        if (carrierTaps != null) {
+            for (int i = 0; i < carrierTaps.length; i++) {
+                carrierTaps[i].slot = i < carrierSlots.length ? carrierSlots[i] : -1;
+            }
+        }
+        oscBank.renderAdd(outBuffer, frames, sampleRate, carrierTaps);
 
         // Add spectrally shaped electromagnetic broadband noise
         if (spectralFrame.broadbandGain > 1.0e-5f) {

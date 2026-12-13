@@ -39,9 +39,9 @@ final class ListeningSpace {
         boolean exterior = listener == ListenerType.EXTERIOR;
         float roomTarget = switch (env) {
             case TUNNEL -> exterior ? .35f : .26f;
-            case STATION_PLATFORM -> exterior ? .24f : .10f;
+            case STATION_PLATFORM -> exterior ? .33f : .17f;
             case NOISE_BARRIER -> .14f;
-            default -> exterior ? .045f : .095f;
+            default -> exterior ? .045f : .16f;
         };
         if (!enabled) roomTarget = 0;
         // Preserve the source dynamics. A single slow trim per listening position avoids

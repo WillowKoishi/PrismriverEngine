@@ -1,6 +1,10 @@
 package willow.train.prismriver.source;
 
+import willow.train.prismriver.api.AudioConfig;
+import willow.train.prismriver.api.EnvironmentType;
+import willow.train.prismriver.propagation.BrakePropagation;
 import willow.train.prismriver.api.ListenerType;
+import willow.train.prismriver.propagation.PlatformEdge;
 import willow.train.prismriver.dsp.EarPath;
 import willow.train.prismriver.graph.LocalSourceResolver;
 import willow.train.prismriver.graph.VehicleAcousticGraph;
@@ -14,13 +18,12 @@ import willow.train.prismriver.profile.VehiclePreset;
 
 /** Preallocated local brake voices, including unpowered trailer bogies. */
 public final class BrakeSourceRouter {
-    private static final int VOICES = 12;
-    private final Voice[] voices = new Voice[VOICES];
+    private final BrakePropagation propagation;
+    private final Voice[] voices;
+    private boolean wasExterior;
     private final BrakeActuatorSource[] valves;
     private final EarPath[] valveEars;
     private final String[] valveCarriageIds;
-    private final int[] selected = new int[VOICES];
-    private final float[] distances = new float[VOICES];
     private final LocalSourceResolver resolver;
     private final int sampleRate;
     private final long seed;
@@ -34,6 +37,7 @@ public final class BrakeSourceRouter {
         BrakeAcousticProfile profile;
         final EarPath ears;
         float load, speed, pan, gain, prevPan, prevGain, floor;
+        float x, y, z, vx, vy, vz;
         Voice(int sr, long seed, float soundSpeed) {
             friction = new BrakeFrictionSource(sr, seed);
             squeal = new BrakeSquealSource(sr, seed ^ 0x67111L);
@@ -49,10 +53,20 @@ public final class BrakeSourceRouter {
         this(sampleRate, maxCarriages, seed, 343);
     }
     public BrakeSourceRouter(int sampleRate, int maxCarriages, long seed, float soundSpeed) {
+        this(sampleRate, maxCarriages, 2 * maxCarriages, seed, soundSpeed, 400, 256);
+    }
+    public BrakeSourceRouter(AudioConfig config, long seed) {
+        this(config.sampleRate, config.maxCarriages, config.maxBogies, seed, config.speedOfSoundMps,
+                Math.max(240, config.maxDelayDistanceMeters), config.blockSamples);
+    }
+    private BrakeSourceRouter(int sampleRate, int maxCarriages, int maxBogies,
+                              long seed, float soundSpeed, float range, int block) {
         this.sampleRate = sampleRate; this.seed = seed; resolver = new LocalSourceResolver(maxCarriages);
+        propagation = new BrakePropagation(sampleRate, soundSpeed, range, block);
+        voices = new Voice[maxBogies];
         valves = new BrakeActuatorSource[maxCarriages]; valveCarriageIds = new String[maxCarriages];
         valveEars = new EarPath[maxCarriages];
-        for (int i = 0; i < VOICES; i++) voices[i] = new Voice(sampleRate, seed + i, soundSpeed);
+        for (int i = 0; i < voices.length; i++) voices[i] = new Voice(sampleRate, seed + i, soundSpeed);
         for (int i = 0; i < valves.length; i++) {
             valves[i] = new BrakeActuatorSource(sampleRate, seed ^ (i * 983L));
             valveEars[i] = new EarPath(sampleRate, soundSpeed);
@@ -77,6 +91,10 @@ public final class BrakeSourceRouter {
     }
     public void render(VehiclePreset preset, AudioSnapshot snap, VehicleAcousticGraph.TopologySnapshot topo,
                        float busGain, float[] outL, float[] outR, float[] peaks, int bus, int frames) {
+        render(preset, snap, topo, busGain, outL, outR, peaks, bus, frames, 0);
+    }
+    public void render(VehiclePreset preset, AudioSnapshot snap, VehicleAcousticGraph.TopologySnapshot topo,
+                       float busGain, float[] outL, float[] outR, float[] peaks, int bus, int frames, float age) {
         if (!hasActive) {
             boolean hasInput = false;
             for (int i = 0; i < snap.bogieCount && i < snap.bogies.length; i++)
@@ -87,13 +105,15 @@ public final class BrakeSourceRouter {
         }
         boolean exterior = snap.listener.type == ListenerType.EXTERIOR;
         if (!exterior) resolver.resolve(topo, snap, snap.listener.carriageIndex, 1, 38);
-        if (epoch != snap.sessionEpoch || topology != snap.topologyVersion) {
+        if (exterior != wasExterior || epoch != snap.sessionEpoch || topology != snap.topologyVersion) {
+            propagation.reset();
+            for (Voice v : voices) v.assigned = false;
+            wasExterior = exterior;
             epoch = snap.sessionEpoch; topology = snap.topologyVersion;
             // Valve state is scoped to a carriage and topology, not merely an array position.
             for (int i = 0; i < valveCarriageIds.length; i++) { valves[i].reset(seed ^ (i * 983L) ^ epoch ^ topology); valveCarriageIds[i] = null; }
         }
         for (Voice v : voices) v.selected = false;
-        int count = 0;
         for (int b = 0; b < snap.bogieCount && b < snap.bogies.length; b++) {
             BogieRuntimeState bs = snap.bogies[b];
             if (!bs.active || !bs.brake.valid || (!exterior && !local(bs.carriageIndex))) continue;
@@ -102,16 +122,6 @@ public final class BrakeSourceRouter {
             if (profile == null || profile.type == BrakeAcousticProfile.Type.NONE) continue;
             float dist = distanceSq(bs.x, bs.y, bs.z, snap);
             if (!Float.isFinite(dist) || (exterior && dist > 240 * 240)) continue;
-            int at = count;
-            while (at > 0 && distances[at - 1] > dist) at--;
-            if (at >= VOICES) continue;
-            int end = Math.min(count, VOICES - 1);
-            for (int j = end; j > at; j--) { selected[j] = selected[j - 1]; distances[j] = distances[j - 1]; }
-            selected[at] = b; distances[at] = dist;
-            if (count < VOICES) count++;
-        }
-        for (int k = 0; k < count; k++) {
-            BogieRuntimeState bs = snap.bogies[selected[k]];
             boolean stable = bs.stableId != 0;
             long key = stable ? bs.stableId : bs.bogieIndex;
             Voice v = null;
@@ -120,8 +130,8 @@ public final class BrakeSourceRouter {
             if (v == null) for (Voice candidate : voices) if (!candidate.assigned) { v = candidate; v.assign(key, stable, epoch, topology, seed); break; }
             if (v == null) continue;
             v.selected = true;
-            BogieAcousticProfile bp = preset.getBogie(bs.bogieProfileId);
-            BrakeAcousticProfile profile = preset.getBrake(bp.brakeProfileRef);
+            v.x = bs.x; v.y = bs.y; v.z = bs.z;
+            v.vx = bs.vx; v.vy = bs.vy; v.vz = bs.vz;
             BrakeRuntimeState state = bs.brake;
             boolean omegaKnown = (state.validMask & BrakeRuntimeState.WHEEL_ANGULAR_SPEED) != 0 && Float.isFinite(state.wheelAngularSpeedRadS);
             boolean rolling = (state.validMask & BrakeRuntimeState.ASSUME_PURE_ROLLING) != 0 && !state.wheelSlideProtectionActive;
@@ -147,7 +157,18 @@ public final class BrakeSourceRouter {
                     ? normalizedPower * (15 / speed) : normalizedPower;
             v.load = (float) Math.sqrt(Math.min(1, contact));
             v.friction.prepare(profile, normalizedPower, speed, sampleRate);
-            float pan = pan(bs.x, bs.z, snap), gain = attenuation(distances[k], exterior);
+            float pan = pan(bs.x, bs.z, snap), gain = attenuation(dist, exterior);
+            if (exterior && snap.listener.environmentType == EnvironmentType.STATION_PLATFORM
+                    && bs.carriageIndex >= 0 && bs.carriageIndex < snap.carriageCount) {
+                var car = snap.carriages[bs.carriageIndex];
+                float across = Math.abs((snap.listener.x - bs.x) * car.forwardZ
+                        - (snap.listener.z - bs.z) * car.forwardX);
+                float rail = car.y - 1.5f;
+                float direct = PlatformEdge.transmission(across, bs.y - rail, snap.listener.y - rail);
+                // The brake mix also carries the scattered field around the bogie.
+                // Only the direct component crosses the platform edge.
+                gain *= .36f + .64f * direct;
+            }
             v.pan = pan;
             v.gain = gain * (.687f + .12f * Math.abs(pan));
             if (v.prevGain == 0) v.prevPan = pan;
@@ -158,14 +179,16 @@ public final class BrakeSourceRouter {
         float peak = peaks[bus];
         for (Voice v : voices) {
             if (!v.assigned) continue;
+            if (exterior) propagation.begin(v.x, v.y, v.z, v.vx, v.vy, v.vz, snap.listener, age, frames);
             float dp = (v.pan - v.prevPan) / frames, dg = (v.gain - v.prevGain) / frames;
             float wall = 1 - (float) Math.exp(-2 * Math.PI * 1050 / sampleRate);
             for (int i = 0; i < frames; i++) {
                 float value = v.friction.process() + v.squeal.process(v.profile, v.load, v.speed);
                 v.floor += (value - v.floor) * wall;
-                if (!exterior) value = v.floor * .92f + value * .08f;
-                peak = Math.max(peak, v.ears.add(value, v.prevPan + dp * i,
-                        (v.prevGain + dg * i) * busGain, outL, outR, i));
+                float pan = v.prevPan + dp * i, gain = v.prevGain + dg * i;
+                if (exterior) propagation.add(v.ears, value, pan, gain, i);
+                else peak = Math.max(peak, v.ears.add(v.floor * .92f + value * .08f,
+                        pan, gain * busGain, outL, outR, i));
             }
             v.prevPan = v.pan;
             v.prevGain = v.gain;
@@ -184,14 +207,18 @@ public final class BrakeSourceRouter {
             BrakeAcousticProfile p = preset.getBrake(car.brakeActuator.brakeProfileId);
             valves[c].prepare(car.brakeActuator, p, snap.timestampNanos);
             if (!valves[c].active()) continue;
-            float pan = pan(car.x, car.z, snap), gain = audible ? attenuation(dist, exterior) * busGain : 0;
+            float pan = pan(car.x, car.z, snap), gain = audible ? attenuation(dist, exterior) : 0;
             gain *= .687f + .12f * Math.abs(pan);
+            if (exterior) propagation.begin(car.x, car.y, car.z, car.vx, car.vy, car.vz, snap.listener, age, frames);
             for (int i = 0; i < frames; i++) {
-                peak = Math.max(peak, valveEars[c].add(valves[c].process(), pan, gain, outL, outR, i));
+                float value = valves[c].process();
+                if (exterior) propagation.add(valveEars[c], value, pan, gain, i);
+                else peak = Math.max(peak, valveEars[c].add(value, pan, gain * busGain, outL, outR, i));
             }
             if (!valves[c].active()) valveEars[c].reset();
         }
-        hasActive = false;
+        if (exterior) peak = Math.max(peak, propagation.receive(outL, outR, frames, busGain));
+        hasActive = propagation.pending();
         for (Voice v : voices) if (v.assigned) { hasActive = true; break; }
         if (!hasActive) for (int i = 0; i < snap.carriageCount && i < valves.length; i++)
             if (valves[i].active()) { hasActive = true; break; }

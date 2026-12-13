@@ -29,6 +29,16 @@ public final class OscillatorBank {
         }
     }
 
+    /** A passive copy of one partial before gain. The two endpoints carry its
+     * actual amplitude ramp, including the same Nyquist guard as the mix. */
+    public static final class Tap {
+        public final float[] unit;
+        public int slot = -1;
+        public float startGain, endGain, startHz, endHz;
+
+        public Tap(int maxFrames) { unit = new float[maxFrames]; }
+    }
+
     public int capacity() {
         return capacity;
     }
@@ -62,6 +72,13 @@ public final class OscillatorBank {
      * Synthesizes active partials and ADDS them into output[0..frames-1].
      */
     public void renderAdd(float[] output, int frames, float sampleRate) {
+        renderAdd(output, frames, sampleRate, null);
+    }
+
+    public void renderAdd(float[] output, int frames, float sampleRate, Tap[] taps) {
+        if (taps != null) {
+            for (Tap tap : taps) tap.startGain = tap.endGain = 0;
+        }
         float invSr = 1.0f / sampleRate;
         float invFrames = 1.0f / frames;
         for (int s = 0; s < capacity; s++) {
@@ -79,8 +96,22 @@ public final class OscillatorBank {
             float ph = phases[s];
             float a = a0;
             float f = f0;
+            float[] copy = null;
+            if (taps != null) {
+                for (Tap tap : taps) {
+                    if (tap.slot != s) continue;
+                    tap.startGain = a0;
+                    tap.endGain = a1;
+                    tap.startHz = f0;
+                    tap.endHz = f1;
+                    copy = tap.unit;
+                    break;
+                }
+            }
             for (int i = 0; i < frames; i++) {
-                output[i] += a * FastMath.sinTurnsUnit(ph);
+                float wave = FastMath.sinTurnsUnit(ph);
+                if (copy != null) copy[i] = wave;
+                output[i] += a * wave;
                 ph += f * invSr;
                 if (ph >= 1.0f) ph -= 1.0f;
                 a += da;

@@ -47,6 +47,7 @@ final class TrackRadiation {
         final EarPath ears;
         final NoiseGenerator roughness;
         final BiquadFilter bending = new BiquadFilter();
+        final BiquadFilter surface = new BiquadFilter();
         final BiquadFilter upper = new BiquadFilter();
         final BiquadFilter radiation = new BiquadFilter();
         final float pan;
@@ -88,9 +89,10 @@ final class TrackRadiation {
                 float hz = pitch * (float) Math.sqrt(energy / Math.max(1e-35f, loss));
                 // A moving listener crosses wavefronts of a stationary track.
                 // Its velocity, rather than the closing speed of both trains, shifts these modes.
-                bending.configure(BiquadFilter.FilterType.BANDPASS, rate, 920 * pitch, 3.4f, 0);
-                upper.configure(BiquadFilter.FilterType.BANDPASS, rate, 1450 * pitch, 1.35f, 0);
+                bending.configure(BiquadFilter.FilterType.BANDPASS, rate, 965 * pitch, 4.8f, 0);
+                upper.configure(BiquadFilter.FilterType.BANDPASS, rate, 1470 * pitch, 1.65f, 0);
                 radiation.configure(BiquadFilter.FilterType.BANDPASS, rate, 2240 * pitch, 2.7f, 0);
+                surface.configure(BiquadFilter.FilterType.BANDPASS, rate, 4750 * pitch, 1.5f, 0);
                 lowpass.configure(BiquadFilter.FilterType.LOWPASS, rate, hz, .71f, 0);
             }
             arrivals[bin] = losses[bin] = pitches[bin] = 0;
@@ -101,8 +103,11 @@ final class TrackRadiation {
             float peak = 0;
             for (int i = begin; i < begin + count; i++) {
                 float force = roughness.nextWhite();
-                float vibration = lowpass.processSample(.86f * bending.processSample(force)
-                        + .65f * upper.processSample(force) + .93f * radiation.processSample(force));
+                // Bending dominates at range. Short-wave contact texture is lost
+                // first to contact averaging, air absorption and late reflections.
+                float vibration = lowpass.processSample(1.29f * bending.processSample(force)
+                        + .82f * upper.processSample(force) + .85f * radiation.processSample(force)
+                        + .59f * surface.processSample(force));
                 peak = Math.max(peak, ears.add(vibration, pan, window * FastMath.lerp(start, end, fraction), left, right, i));
                 fraction += step;
             }
@@ -118,6 +123,7 @@ final class TrackRadiation {
             ears.reset();
             bending.resetState();
             upper.resetState();
+            surface.resetState();
             radiation.resetState();
         }
     }

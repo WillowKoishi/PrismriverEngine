@@ -27,6 +27,27 @@ public final class ModulationStageProfile {
     public ModulationMode mode;
     /** Carrier frequency in Hz (used when mode == ASYNCHRONOUS). */
     public float annotatedCarrierHz;
+    /** Optional alternative to a constant asynchronous carrier. Both
+     * coordinates refer to stator electrical frequency, never elapsed time. */
+    public record CarrierRamp(float startStatorHz, float endStatorHz, float endCarrierHz) {
+        public CarrierRamp {
+            if (!Float.isFinite(startStatorHz) || startStatorHz < 0
+                    || !Float.isFinite(endStatorHz) || endStatorHz <= startStatorHz
+                    || !Float.isFinite(endCarrierHz) || endCarrierHz <= 0) {
+                throw new IllegalArgumentException("Invalid asynchronous carrier ramp");
+            }
+        }
+    }
+
+    public CarrierRamp carrierRamp;
+
+    public float carrierAt(float statorHz) {
+        CarrierRamp ramp = carrierRamp;
+        if (ramp == null || mode != ModulationMode.ASYNCHRONOUS) return annotatedCarrierHz;
+        float t = (statorHz - ramp.startStatorHz) / (ramp.endStatorHz - ramp.startStatorHz);
+        return annotatedCarrierHz + Math.max(0, Math.min(1, t)) * (ramp.endCarrierHz - annotatedCarrierHz);
+    }
+
     /** Pulse ratio N (used when mode == SYNCHRONOUS, e.g. 3 or 1). */
     public int annotatedPulseRatio;
     /** Stator electrical frequency threshold to enter this stage when accelerating. */

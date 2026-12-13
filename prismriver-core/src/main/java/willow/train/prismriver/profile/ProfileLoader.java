@@ -214,6 +214,13 @@ public final class ProfileLoader {
                         s.getInt("annotatedPulseRatio", 0),
                         s.getFloat("enterFreqHz", 0.0f),
                         s.getFloat("exitFreqHz", 0.0f));
+                JsonNode ramp = s.get("carrierRamp");
+                if (ramp != null && ramp.isObject()) {
+                    st.carrierRamp = new ModulationStageProfile.CarrierRamp(
+                            ramp.getFloat("startStatorHz", Float.NaN),
+                            ramp.getFloat("endStatorHz", Float.NaN),
+                            ramp.getFloat("endCarrierHz", Float.NaN));
+                }
                 st.transitionMs = s.getFloat("transitionMs", 25.0f);
                 st.carrierSpreadHz = s.getFloat("carrierSpreadHz", 0.0f);
                 st.stageGain = s.getFloat("stageGain", 1.0f);
@@ -320,6 +327,7 @@ public final class ProfileLoader {
         a.turbulenceScale = n.getFloat("turbulenceScale", a.turbulenceScale);
         a.vortexStrouhalFactor = n.getFloat("vortexStrouhalFactor", a.vortexStrouhalFactor);
         a.vortexGain = n.getFloat("vortexGain", a.vortexGain);
+        a.roofScatterGain = n.getFloat("roofScatterGain", a.roofScatterGain);
         a.bowTailPressureWaveGain = n.getFloat("bowTailPressureWaveGain", a.bowTailPressureWaveGain);
         a.directivity = n.getFloat("directivity", a.directivity);
         a.interiorTransmission = n.getFloat("interiorTransmission", a.interiorTransmission);
@@ -403,6 +411,7 @@ public final class ProfileLoader {
     private static CarbodyAcousticProfile parseCarbody(String id, JsonNode n) {
         CarbodyAcousticProfile c = new CarbodyAcousticProfile(id);
         c.lengthMeters = n.getFloat("lengthMeters", c.lengthMeters);
+        c.exteriorVentilationGain = n.getFloat("exteriorVentilationGain", c.exteriorVentilationGain);
         c.underframeReflection = n.getFloat("underframeReflection", c.underframeReflection);
         c.cabinVvvfGain = n.getFloat("cabinVvvfGain", c.cabinVvvfGain);
         c.structureBorneCutoffHz = n.getFloat("structureBorneCutoffHz", c.structureBorneCutoffHz);
@@ -578,6 +587,12 @@ public final class ProfileLoader {
                         .put("stageGain", st.stageGain)
                         .put("provenance", st.provenance.name())
                         .put("provenanceNote", st.provenanceNote);
+                if (st.carrierRamp != null) {
+                    sn.put("carrierRamp", JsonNode.object()
+                            .put("startStatorHz", st.carrierRamp.startStatorHz())
+                            .put("endStatorHz", st.carrierRamp.endStatorHz())
+                            .put("endCarrierHz", st.carrierRamp.endCarrierHz()));
+                }
                 JsonNode sbArr = JsonNode.array();
                 for (ModulationStageProfile.SidebandEntry sb : st.sidebands) {
                     sbArr.add(JsonNode.object()
@@ -681,6 +696,7 @@ public final class ProfileLoader {
                     .put("turbulenceScale", a.turbulenceScale)
                     .put("vortexStrouhalFactor", a.vortexStrouhalFactor)
                     .put("vortexGain", a.vortexGain)
+                    .put("roofScatterGain", a.roofScatterGain)
                     .put("bowTailPressureWaveGain", a.bowTailPressureWaveGain)
                     .put("directivity", a.directivity)
                     .put("interiorTransmission", a.interiorTransmission)
@@ -731,6 +747,7 @@ public final class ProfileLoader {
         for (CarbodyAcousticProfile c : p.carbodies.values()) {
             cars.put(c.profileId, JsonNode.object()
                     .put("lengthMeters", c.lengthMeters)
+                    .put("exteriorVentilationGain", c.exteriorVentilationGain)
                     .put("underframeReflection", c.underframeReflection)
                     .put("cabinVvvfGain", c.cabinVvvfGain)
                     .put("structureBorneCutoffHz", c.structureBorneCutoffHz)

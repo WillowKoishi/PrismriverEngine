@@ -327,11 +327,12 @@
       "turbulenceScale": 0.55,
       "vortexStrouhalFactor": 6.4,
       "vortexGain": 0.09,
+      "roofScatterGain": 1.0,
       "bowTailPressureWaveGain": 0.0,
       "directivity": 0.30,
       "interiorTransmission": 0.12,
       "provenance": "ESTIMATED",
-      "provenanceNote": "Optional roof pantograph aero wake + vortex shedding narrowband component; only generated on cars equipped with pantographs."
+      "provenanceNote": "Raised collector region including estimated broadband scattering by the roof installation. Individual contributions are unresolved."
     }
   },
   "wheelRailImpact": {
@@ -343,7 +344,7 @@
     "estimated_disc_brake": {
       "type": "DISC", "actuator": "PNEUMATIC",
       "discRadiusM": 0.25, "wheelRadiusM": 0.43, "referencePowerW": 500000.0,
-      "frictionGain": 0.205, "squealGain": 0.020, "groanGain": 0.045,
+      "frictionGain": 0.185, "squealGain": 0.045, "groanGain": 0.045,
       "squealRatePerSecond": 0.48, "actuatorGain": 0.31,
       "provenance": "ESTIMATED",
       "provenanceNote": "Demonstration parameters, not measured CRH380AL data."
@@ -393,6 +394,7 @@
   "carbodies": {
     "crh380al_coach_body": {
       "lengthMeters": 25.0,
+      "exteriorVentilationGain": 0.045,
       "underframeReflection": 0.65,
       "cabinVvvfGain": 0.17,
       "structureBorneCutoffHz": 440.0,
@@ -439,7 +441,7 @@
     "exteriorEmRolloffEndKmh": 85.0,
     "exteriorEmHighSpeedFloor": 0.00525,
     "exteriorMechGain": 1.35,
-    "exteriorGearboxGain": 1.20,
+    "exteriorGearboxGain": 0.82,
     "exteriorWheelRailGain": 4.5,
     "exteriorAeroGain": 5.6,
     "exteriorGapGain": 0.075,

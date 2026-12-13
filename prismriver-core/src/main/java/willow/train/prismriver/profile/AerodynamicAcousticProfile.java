@@ -17,6 +17,8 @@ public final class AerodynamicAcousticProfile {
     public float turbulenceScale = 0.45f;
     public float vortexStrouhalFactor = 0.0f; // >0 for pantograph / roof equipment narrowband wind tone
     public float vortexGain = .35f; // amplitude of the narrow band, independent of its centre frequency
+    /** Exterior collector bay / fairing scatter. Opt in per roof profile. */
+    public float roofScatterGain = 0;
     public float bowTailPressureWaveGain = 0.55f; // exterior nose/tail high-speed pressure wave impulse
     public float directivity = 0.25f;
     public float interiorTransmission = 0.22f;

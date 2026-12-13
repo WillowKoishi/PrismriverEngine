@@ -28,6 +28,7 @@ public final class DriverCabTransfer {
 
     private final LocalSourceResolver resolver;
     private final ElectromagneticSource emVoice;
+    private final MountRadiation mount;
     private final GearboxSource gearVoice;
     private final MotorMechanicalSource mechVoice;
     private final WheelRailSource wheelVoice;
@@ -64,6 +65,7 @@ public final class DriverCabTransfer {
         this.noseAeroVoice = new AerodynamicSource(8513L ^ s, AerodynamicSource.Region.NOSE);
         this.bogieAeroVoice = new AerodynamicSource(8551L ^ s, AerodynamicSource.Region.CAVITY);
         this.cabAuxVoice = new AuxiliarySource(8617L ^ s);
+        mount = new MountRadiation(maxBlockSamples);
         this.scratch = new float[maxBlockSamples];
         this.tractionBuf = new float[maxBlockSamples];
         this.aeroBuf = new float[maxBlockSamples];
@@ -140,7 +142,8 @@ public final class DriverCabTransfer {
             float hopAtten = (nearestPoweredHop == 0) ? 1.0f : 0.52f;
             if (bp != null) {
                 if (emG > 0.0f && bp.motorProfileRef != null) {
-                    emVoice.renderBlock(preset.getMotor(bp.motorProfileRef), nearestPowered.motor, scratch, frames, sampleRate, 1.0f);
+                    mount.render(emVoice, preset.getMotor(bp.motorProfileRef), nearestPowered.motor,
+                            scratch, frames, sampleRate, 1, carProfile);
                     lastActiveStageId = emVoice.getActiveStageId();
                     addPeak(scratch, tractionBuf, frames, emG * hopAtten, busPeaks, SourceBus.ELECTROMAGNETIC.ordinal());
                 }
@@ -202,7 +205,7 @@ public final class DriverCabTransfer {
 
         float tG = carProfile.driverCabTractionGain;
         float aG = carProfile.driverCabAeroGain;
-        float wG = carProfile.driverCabWheelRailGain;
+        float wG = carProfile.driverCabWheelRailGain * CabinTransfer.rollingTransfer(snap.trainSpeedMps);
 
         for (int i = 0; i < frames; i++) {
             float tr = cabTractionLowpass.processSample(tractionBuf[i]) * tG;

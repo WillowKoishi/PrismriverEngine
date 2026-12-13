@@ -56,6 +56,10 @@ public final class FiniteLineSource {
     private long epoch;
     private final int carBase;
     private final TrackRadiation track;
+    private final SideVentilation ventilation;
+    private final float[] canopySend;
+    private final BiquadFilter canopyLower = new BiquadFilter();
+    private boolean canopyActive;
     private final float delayLimit;
     public final float[] vizSegX, vizSegZ, vizSegDoppler, vizSegWeight;
     /** Render a rigid consist at the current display time even between audio callbacks. */
@@ -101,6 +105,11 @@ public final class FiniteLineSource {
         int capacity = (int) Math.ceil(maxDelayDistanceMeters * sampleRate / speedOfSound) + 2 * maxBlockSamples;
         signals = new ExteriorSignals(sampleRate, maxBlockSamples, capacity, maxBogies, seed);
         delayLimit = signals.nose.history.maxDelaySamples() - maxBlockSamples;
+        ventilation = new SideVentilation(sampleRate, seed);
+        canopySend = new float[maxBlockSamples];
+        // Broad scattering of the reflected underfloor field. Filter
+        // actual incident pressure once, after all individual propagation delays.
+        canopyLower.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, 1180, 4.5f, 0);
         track = new TrackRadiation(sampleRate, maxBlockSamples, speedOfSound, (int) delayLimit, seed);
         routes = new int[maxBogies];
         canopy = new Path[maxBogies];
@@ -223,6 +232,7 @@ public final class FiniteLineSource {
             if (count > 0) lastActiveStageId = signals.cluster[0].em.getActiveStageId();
         }
 
+        canopyActive = false;
         emitCar(0, first, first.lengthMeters * 0.5f, 1.5f, signals.nose, 0.32f);
         CarriageRuntimeState last = snap.carriages[snap.carriageCount - 1];
         emitCar(1, last, -last.lengthMeters * 0.5f, 1.5f, signals.wake, 0.39f);
@@ -235,13 +245,24 @@ public final class FiniteLineSource {
             float weight = 0.36f * radiation;
             WheelRailAcousticProfile rail = bp == null ? null : preset.getWheelRail(bp.wheelRailProfileRef);
             if (rail == null) rail = preset.getFallbackWheelRail();
+            // At either free end the contact patch has an open radiation path
+            // down the track. Project the observer on the outward tangent.
+            float exposure = 1;
+            if (b.carriageIndex == 0 || b.carriageIndex == snap.carriageCount - 1) {
+                float x = listener.x - (b.x + age * b.vx), z = listener.z - (b.z + age * b.vz);
+                float forward = x * car.forwardX + z * car.forwardZ;
+                float outward = b.carriageIndex == 0 ? forward : -forward;
+                float axis = Math.max(0, outward) / (float) Math.sqrt(x * x + z * z + 4);
+                exposure += 1.40f * axis * axis * speedBlend / (1 + .000020f * (x * x + z * z));
+            }
             track.excite(car, rail, Math.abs(snap.trainSpeedMps), b.x + age * b.vx,
-                    car.y + age * car.vy, b.z + age * b.vz, weight);
+                    car.y + age * car.vy, b.z + age * b.vz, weight * exposure);
             emit(2 + i, car, b.x, b.y, b.z, b.vx, b.vy, b.vz, b.y - car.y + 1.5f,
-                    signals.wheels[i % signals.wheels.length], weight * (b.carriageIndex == 0 ? 1.18f : 1), i);
+                    signals.wheels[i % signals.wheels.length], weight * exposure, i);
         }
         int wr = SourceBus.WHEEL_RAIL.ordinal();
         busPeaks[wr] = Math.max(busPeaks[wr], track.render(outL, outR, n, fade(nearest, horizon)));
+        int roofIndex = 0;
         for (int c = 0; c < snap.carriageCount; c++) {
             CarriageRuntimeState car = snap.carriages[c];
             int slot = carBase + 3 * c;
@@ -252,10 +273,22 @@ public final class FiniteLineSource {
                         signals.gaps[c % signals.gaps.length], FastMath.clamp(cfg.exteriorGapGain, 0, 1));
             }
             if (car.roofEquipmentActive) {
-                emitCar(slot + 2, car, 0, 5.1f, signals.roofs[(c / 8) % signals.roofs.length],
+                emitCar(slot + 2, car, 0, 5.1f, signals.roofs[roofIndex++ % signals.roofs.length],
                         FastMath.clamp(cfg.exteriorPantographGain, 0, 1));
             }
         }
+        if (canopyActive) {
+            for (int i = 0; i < n; i++) {
+                float incident = canopySend[i];
+                float diffuse = .24f * canopyLower.processSample(incident);
+                outL[i] += diffuse;
+                outR[i] += diffuse;
+            }
+        } else {
+            canopyLower.resetState();
+        }
+        int aux = SourceBus.AUXILIARY.ordinal();
+        busPeaks[aux] = Math.max(busPeaks[aux], ventilation.render(outL, outR, n, signals.gain(SourceBus.AUXILIARY)));
         vizExteriorEmPeak = Math.max(busPeaks[SourceBus.ELECTROMAGNETIC.ordinal()], vizExteriorEmPeak * .86f);
         vizExteriorMechGearPeak = Math.max(Math.max(busPeaks[SourceBus.GEARBOX.ordinal()],
                 busPeaks[SourceBus.MOTOR_MECHANICAL.ordinal()]), vizExteriorMechGearPeak * .86f);
@@ -268,6 +301,8 @@ public final class FiniteLineSource {
     public void resetTransientState() { resetHistory(); }
 
     public void resetHistory() {
+        ventilation.reset();
+        canopyLower.resetState();
         track.reset();
         vizExteriorEmPeak = vizExteriorMechGearPeak = vizExteriorWheelRailPeak = vizExteriorAeroPeak = 0;
         currentLodSegments = 0;
@@ -292,13 +327,6 @@ public final class FiniteLineSource {
         return t * t * (3 - 2 * t);
     }
 
-    // Smooth the transition across a finite source aperture. Edge height,
-    // aperture width and residual pressure in shadow are illustrative.
-    private static float platformTransmission(float rayHeight) {
-        float u = FastMath.clamp(.5f + (rayHeight - 1.25f) / 1.2f, 0, 1);
-        return .38f + .62f * u * u * (3 - 2 * u);
-    }
-
     private void emit(int slot, CarriageRuntimeState car, float x, float y, float z,
                       float vx, float vy, float vz, float height, ExteriorSignals.Stream source,
                       float strength, int bogie) {
@@ -320,6 +348,23 @@ public final class FiniteLineSource {
         // Project the pass-by accents from real site positions. This follows speed and
         // coupler spacing through curves and avoids pulsing the entire train in sync.
         float lateralSq = Math.max(0, ray.distanceMeters * ray.distanceMeters - along * along);
+        if (source.region == Region.BODY && signals.gain(SourceBus.AUXILIARY) > 0) {
+            // A host may publish only counts and an ambient wind field. Do not
+            // infer powered equipment at the origin from empty carriage slots.
+            var body = profile.getCarbody(car.carbodyProfileId);
+            if (body != null) {
+                float screen = listener.environmentType == EnvironmentType.NOISE_BARRIER ? .46f : 1;
+                ventilation.addCoach(along, lateralSq, car.lengthMeters, ray.lateral,
+                        body.exteriorVentilationGain * cfg.referenceDistanceMeters * screen * window);
+            }
+        }
+        if (source.region == Region.ROOF) {
+            // A collector and its fairing span part of the roof. Limit the
+            // point-source approximation at the nearest platform positions.
+            float halfSpan = .20f * car.lengthMeters;
+            float d = ray.distanceMeters;
+            gain *= d / (float) Math.sqrt(d * d + halfSpan * halfSpan + .01f);
+        }
         float widthSq = 10 + .17f * lateralSq;
         float abeam = widthSq / (widthSq + along * along);
         boolean end = source.region == Region.NOSE || source.region == Region.WAKE;
@@ -369,14 +414,20 @@ public final class FiniteLineSource {
         // Intersect the ray with the edge in the track cross-section. A canopy
         // ray passes above the edge, independent of the mixer's reverb switch.
         float directDrive = 1, groundDrive = 1;
-        if (tone != null && listener.environmentType == EnvironmentType.STATION_PLATFORM) {
+        boolean platform = listener.environmentType == EnvironmentType.STATION_PLATFORM;
+        if (tone != null && platform) {
             float across = Math.abs((listener.x - x) * car.forwardZ - (listener.z - z) * car.forwardX);
-            if (across > 1.8f) {
-                float ear = listener.y - y + height;
-                float fraction = 1.8f / across;
-                directDrive = platformTransmission(height + (ear - height) * fraction);
-                groundDrive = platformTransmission(-height + (ear + height) * fraction);
-            }
+            float ear = listener.y - y + height;
+            directDrive = PlatformEdge.transmission(across, height, ear);
+            groundDrive = PlatformEdge.transmission(across, -height, ear);
+        }
+        // A bogie bay and the adjacent floor radiate over a finite area.
+        // Close to a platform this limits the very short, highly localised
+        // peaks of the ideal 1/r point model without moving the emitter.
+        if (bogie >= 0 && platform) {
+            float distance = ray.distanceMeters;
+            float aperture = .28f * car.lengthMeters;
+            gain *= distance / (float) Math.sqrt(distance * distance + aperture * aperture);
         }
         mixPath(direct[slot], ray, source.history, tone, directDrive, gain, barrierHz, false);
         if (cfg.groundReflectionGain > 0 && height > 0 && listener.y >= y - height) {
@@ -388,13 +439,12 @@ public final class FiniteLineSource {
             mixPath(image[slot], echo, source.history, tone, groundDrive, gain * reflection,
                     Math.min(barrierHz, 1400 + 3600 * incidence), true);
         }
-        if (tone != null && listener.environmentType == EnvironmentType.STATION_PLATFORM
-                && profile.tuning.reverbEnabled) {
+        if (tone != null && platform && profile.tuning.reverbEnabled) {
             // One equivalent oblique ceiling path per drive. Keep the excess
             // delay in hybrid mode and the entire flight time in delay mode.
             solve(x, 2 * (car.y + 6.5f) - y, z, vx, -vy, vz, echo);
-            float reflected = 1.85f * strength * fade(echo.distanceMeters, range) * echo.dopplerFactor;
-            mixPath(canopy[bogie], echo, null, tone, 1, reflected * .52f, 4900, true);
+            float reflected = strength * fade(echo.distanceMeters, range) * echo.dopplerFactor;
+            mixPath(canopy[bogie], echo, null, tone, 1, reflected * .23f, 4900, true);
         }
         if (slot < 2 && ray.distanceMeters < 65 && Math.abs(along) < 20) {
             pressure(car, along, gain, slot == 0 ? 1 : -0.72f);
@@ -460,6 +510,14 @@ public final class FiniteLineSource {
         path.filter.configure(BiquadFilter.FilterType.LOWPASS, rate,
                 Math.min(result.airAbsorptionCutoffHz, cutoff), 0.707f, 0);
         path.filter.processBlockInPlace(mono, n);
+        if (broadband == null) {
+            // Canopy images are drive-only. Preserve their time of flight, loss
+            // and pan on the specular path. Scatter the remaining field centrally.
+            if (!canopyActive) java.util.Arrays.fill(canopySend, 0, n, 0);
+            canopyActive = true;
+            float pressure = gain * result.distanceGain;
+            for (int i = 0; i < n; i++) canopySend[i] += pressure * mono[i];
+        }
         path.spatialize(mono, left, right, n, gain * result.distanceGain, result.lateral, fresh);
         path.delay = end;
         path.lastBlock = block;

@@ -190,6 +190,21 @@ public final class AcousticVerificationSuite {
         double loaded = 0;
         for (float sample : reference) loaded += sample * sample;
         check(loaded > 1e-6, "low-speed disc contact excites structural bands");
+        // At a given wheel speed, changing the effective disc radius changes
+        // pad speed. No station timer, no drive or electrical excitation.
+        double[] power = new double[3];
+        for (int j = 0; j < power.length; j++) {
+            a.reset(123);
+            p.discRadiusM = j == 0 ? .25f : .36f;
+            float v = j == 2 ? 8 * .25f / .36f : 8;
+            for (int i = 0; i < 48000; i++) {
+                double sample = a.process(p, .8f, v);
+                power[j] += sample * sample;
+            }
+        }
+        check(power[0] > 1e-6 && power[1] == 0 && power[2] > 1e-6,
+                "Disc vibration follows sliding at the pad, not a fixed vehicle speed cutoff");
+        p.discRadiusM = .25f;
         for (float speed : new float[]{0, 2, 25}) {
             a.reset(123);
             double energy = 0;
@@ -282,6 +297,75 @@ public final class AcousticVerificationSuite {
         for (int b = 0; b < blocks; b++) { e.renderBlock(pcm, 256); for (float x : pcm) { checkFinite(x); sum += x*x; } }
         return Math.sqrt(sum / (blocks * pcm.length));
     }
+    private static void stationOwnership(VehiclePreset p) {
+        float[] left = new float[256], right = new float[256], peaks = new float[SourceBus.COUNT];
+        float[] still = new float[256], far = new float[256];
+        var stopped = new willow.train.prismriver.source.AmbientSource(42L);
+        var moving = new willow.train.prismriver.source.AmbientSource(42L);
+        for (int i = 0; i < 160; i++) {
+            stopped.renderStereoAdd(p.ambient, EnvironmentType.STATION_PLATFORM, ListenerType.EXTERIOR,
+                    3, 0, 200, 1, still, far, peaks, 0, 256, 48000);
+            moving.renderStereoAdd(p.ambient, EnvironmentType.STATION_PLATFORM, ListenerType.EXTERIOR,
+                    3, 90, 5, 1, left, right, peaks, 0, 256, 48000);
+        }
+        check(peaks[0] > 0 && Arrays.equals(still, left) && Arrays.equals(far, right),
+                "Station ambient alone is independent of train speed and distance");
+
+        // Only bogie 13 has friction force. Sound must arrive after 34.3 / 343 seconds.
+        var router = new willow.train.prismriver.source.BrakeSourceRouter(48000, 8, 31L);
+        var snap = new AudioSnapshot(8, 16);
+        snap.listener.type = ListenerType.EXTERIOR;
+        snap.listener.environmentType = EnvironmentType.STATION_PLATFORM;
+        snap.carriageCount = 8;
+        snap.bogieCount = 13;
+        for (int b = 0; b < snap.bogieCount; b++) {
+            var v = snap.bogies[b];
+            v.bogieIndex = b;
+            v.carriageIndex = b / 2;
+            v.active = v.brake.valid = true;
+            v.bogieProfileId = "crh380al_trailer_bogie";
+            v.x = b == 12 ? 34.3f : b + 1;
+            v.brake.validMask = BrakeRuntimeState.FORCE | BrakeRuntimeState.WHEEL_ANGULAR_SPEED;
+            v.brake.wheelAngularSpeedRadS = 15;
+            v.brake.frictionBrakeForceN = b == 12 ? 5000 : 0;
+        }
+        int first = -1;
+        for (int block = 0; block < 25; block++) {
+            Arrays.fill(left, 0);
+            Arrays.fill(right, 0);
+            router.render(p, snap, null, 1, left, right, peaks, SourceBus.BRAKE.ordinal(), 256);
+            for (int i = 0; i < 256; i++)
+                if (first < 0 && (Math.abs(left[i]) + Math.abs(right[i]) > 1e-9)) first = block * 256 + i;
+        }
+        check(first >= 4799 && first <= 4810, "Exterior bogie 13 audible at physical arrival time, first sample " + first);
+        snap.sessionEpoch++;
+        snap.carriageCount = snap.bogieCount = 0;
+        Arrays.fill(left, 0);
+        Arrays.fill(right, 0);
+        router.render(p, snap, null, 1, left, right, peaks, SourceBus.BRAKE.ordinal(), 256);
+        check(Arrays.equals(left, new float[256]) && Arrays.equals(right, new float[256]),
+                "A new session clears queued exterior brake sound");
+    }
+
+    private static void movingBrakeTiming() {
+        var path = new willow.train.prismriver.propagation.BrakePropagation(48000, 343, 240, 256);
+        var listener = new ListenerContext();
+        var ears = new willow.train.prismriver.dsp.EarPath(48000, 343);
+        for (int sign : new int[]{-1, 1}) {
+            path.reset();
+            ears.reset();
+            float[] l = new float[11000], r = new float[11000];
+            // A pair of emissions 100 ms apart at 10% of sound speed.
+            path.begin(34.3f, 0, 0, sign * 34.3f, 0, 0, listener, 0, 4800);
+            path.add(ears, 1, 0, 1, 0);
+            path.add(ears, 1, 0, 1, 4800);
+            path.receive(l, r, l.length, 1);
+            int expected = 9600 + sign * 480;
+            check(l[4800] > .7f && l[expected] > .7f && !path.pending(),
+                    "Brake arrival spacing follows motion, samples " + (expected - 4800));
+        }
+    }
+
     private static void brakeTests(VehiclePreset preset) {
         VehicleAcousticGraph g = graph(); PrismriverEngine e = engine(preset, g);
         publish(e, g, 20, false, false, false, -1);
@@ -399,7 +483,7 @@ public final class AcousticVerificationSuite {
     private static final RenderStats newStats = new RenderStats();
     public static void main(String[] args) throws Exception {
         queueTests(); crossingTests(); pausedAndEpochTests(); bufferedHighSpeedTests(); squealDeterminism(); modalTest(44100); modalTest(48000); timingTests();
-        VehiclePreset p = ProfileLoader.loadBuiltin("crh380al_6041l"); roundTrip(p); brakeTests(p); pressureAndSpatialTests(); highSpeedAudibility(); allocation(p); exportSamples(p);
+        VehiclePreset p = ProfileLoader.loadBuiltin("crh380al_6041l"); roundTrip(p); stationOwnership(p); movingBrakeTiming(); brakeTests(p); pressureAndSpatialTests(); highSpeedAudibility(); allocation(p); exportSamples(p);
         System.out.println("Acoustics checks passed: " + checks);
     }
 }

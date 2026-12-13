@@ -9,6 +9,7 @@ import willow.train.prismriver.api.ListenerType;
 import willow.train.prismriver.api.OutputMode;
 import willow.train.prismriver.api.TractionMode;
 import willow.train.prismriver.dsp.BiquadFilter;
+import willow.train.prismriver.dsp.OscillatorBank;
 import willow.train.prismriver.dsp.VariableDelayLine;
 import willow.train.prismriver.graph.VehicleAcousticGraph;
 import willow.train.prismriver.openal.OpenAlBindings;
@@ -56,7 +57,10 @@ public final class PrismriverVerificationSuite {
         testImageAndBarrier();
         testDistributedRails();
         testPwmOutput();
+        testCarrierObservation();
+        testCarrierRadiation();
         testUnderframeTransfer();
+        testExteriorVentilation();
         testIntegerDelayTaps();
         testTunnelTransit("crh380a");
         testTunnelTransit("crh380al");
@@ -282,6 +286,30 @@ public final class PrismriverVerificationSuite {
         assertTrue(maxTapError == 0, "Block delay taps match scalar interpolation across wrap and long writes");
     }
 
+    private static void testCarrierObservation() throws Exception {
+        var preset = ProfileLoader.loadBuiltin("crh380a");
+        var motor = preset.motors.get("crh380a_2501_2513_reference");
+        var plain = new ElectromagneticSource(8281L);
+        var observed = new ElectromagneticSource(8281L);
+        var taps = new OscillatorBank.Tap[]{new OscillatorBank.Tap(256), new OscillatorBank.Tap(256)};
+        var state = new MotorState();
+        float[] a = new float[256], b = new float[256];
+        boolean same = true, overlap = false, idle = true;
+        for (int i = 0; i < 500; i++) {
+            float speed = i < 180 ? i * .4f : Math.max(0, (360 - i) * .4f);
+            var mode = i < 180 ? TractionMode.TRACTION : i < 360 ? TractionMode.REGEN_BRAKING : TractionMode.OFF;
+            state.deriveFromKinematics(speed, .86f, 69f / 29, 2, 1.65f, i < 180 ? .83f : -.46f, .88f, mode);
+            float doppler = 1 + speed / 343;
+            plain.renderBlock(motor, state, a, 256, 48000, doppler);
+            observed.renderBlock(motor, state, b, 256, 48000, doppler, taps);
+            same &= java.util.Arrays.equals(a, b);
+            overlap |= taps[0].endGain > 0 && taps[1].endGain > 0;
+            if (i > 470) for (var tap : taps) idle &= tap.startGain == 0 && tap.endGain == 0;
+        }
+        assertTrue(same, "Observing the PWM carriers leaves every dry sample unchanged");
+        assertTrue(overlap && idle, "Carrier taps follow both stages during transition and release on power cut");
+    }
+
     private static void testPwmOutput() throws Exception {
         var p = ProfileLoader.loadBuiltin("crh380a");
         var motor = p.motors.get("crh380a_2501_2513_reference");
@@ -349,6 +377,37 @@ public final class PrismriverVerificationSuite {
         }
     }
 
+    private static void testCarrierRadiation() throws Exception {
+        var p = ProfileLoader.loadBuiltin("crh380a");
+        var motor = p.getMotor(p.getBogie(p.defaultPoweredBogieProfileRef).motorProfileRef);
+        var stage = motor.modulationStages.get(0);
+        stage.carrierSpreadHz = 0;
+        var graph = VehicleAcousticGraph.buildFormation(p);
+        var stereo = new float[512];
+        double[] power = new double[3];
+        for (int trial = 0; trial < power.length; trial++) {
+            stage.annotatedCarrierHz = trial == 1 ? 520 : 400;
+            if (trial == 2) stage.sidebands.removeIf(s -> s.carrierMultiplier == 1 && s.fundamentalMultiplier == 0);
+            var e = new PrismriverEngine(AudioConfig.defaults(), p, graph, 1001L);
+            e.setBusSolo(SourceBus.ELECTROMAGNETIC, true);
+            var band = new BiquadFilter();
+            band.configure(BiquadFilter.FilterType.BANDPASS, 48000, 2800, 38, 0);
+            for (int block = 0; block < 150; block++) {
+                publishTrainState(e, p, graph, 6, TractionMode.REGEN_BRAKING, -.6f,
+                        ListenerType.EXTERIOR, 2, 0, 4.5f, 88 + 6f * block * 256 / 48000, false,
+                        1.7f, EnvironmentType.STATION_PLATFORM, 0);
+                e.renderBlock(stereo, 256);
+                for (int j = 0; j < stereo.length; j += 2) {
+                    float x = band.processSample(stereo[j]);
+                    if (block > 50) power[trial] += x * x;
+                }
+            }
+        }
+        assertTrue(power[0] > 4 * Math.max(power[1], power[2]),
+                String.format("Upper regen order follows the actual carrier (400 Hz %.5f, 520 Hz %.5f, absent %.5f)",
+                        power[0], power[1], power[2]));
+    }
+
     private static void testUnderframeTransfer() throws Exception {
         var p = ProfileLoader.loadBuiltin("crh380al");
         var graph = VehicleAcousticGraph.buildFormation(p);
@@ -368,6 +427,27 @@ public final class PrismriverVerificationSuite {
                     String.format("Passive bay response %s, fixed speed and drive: %.5f -> %.5f",
                             seat, levels[0], levels[1]));
         }
+    }
+
+    private static void testExteriorVentilation() throws Exception {
+        var p = ProfileLoader.loadBuiltin("crh380al");
+        var graph = VehicleAcousticGraph.buildFormation(p);
+        p.tuning.reverbEnabled = false;
+        float[] levels = new float[4];
+        float[] heads = {75, 87.5f, -180, 75};
+        for (int i = 0; i < levels.length; i++) {
+            if (i == 3) p.getFallbackCarbody().exteriorVentilationGain = 0;
+            var e = new PrismriverEngine(AudioConfig.defaults(), p, graph, 1001L);
+            e.setBusSolo(SourceBus.AUXILIARY, true);
+            publishTrainState(e, p, graph, 0, TractionMode.OFF, 0, ListenerType.EXTERIOR,
+                    0, 0, 4.5f, heads[i], false, 1.7f, EnvironmentType.STATION_PLATFORM, 0);
+            levels[i] = renderAndMeasureRms(e, new float[512], 180);
+        }
+        assertTrue(levels[0] > .001f && Math.abs(levels[1] / levels[0] - 1) < .15f,
+                String.format("Distributed ventilation at rest across a carriage boundary: %.5f vs %.5f",
+                        levels[0], levels[1]));
+        assertTrue(levels[2] < .15f * levels[0] && levels[3] == 0,
+                "Exterior ventilation recedes with distance and respects zero gain");
     }
 
     private static void testDistributedRails() throws Exception {
@@ -480,6 +560,8 @@ public final class PrismriverVerificationSuite {
         assertTrue("unverified".equals(reloaded.transferability), "JSON round-trip preserves transferability=unverified");
         assertTrue(reloaded.motors.get("crh380a_2501_2513_reference").modulationStages.size() == 4,
                 "JSON round-trip preserves 4 PWM modulation stages (async_400/async_1000/sync_3/sync_1)");
+        assertTrue(reloaded.getFallbackCarbody().exteriorVentilationGain == .045f,
+                "JSON round-trip preserves exterior ventilation gain");
         assertTrue(reloaded.getFallbackCarbody().underframeReflection == .65f,
                 "JSON round-trip preserves the estimated underframe reflection ratio");
     }

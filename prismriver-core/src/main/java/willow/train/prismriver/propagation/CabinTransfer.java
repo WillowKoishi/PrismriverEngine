@@ -34,6 +34,7 @@ public final class CabinTransfer {
     private static final int MAX_LOCAL_BOGIE_VOICES = 8;
 
     private final LocalSourceResolver resolver;
+    private final MountRadiation[] mounts = new MountRadiation[MAX_LOCAL_BOGIE_VOICES];
     private final ElectromagneticSource[] emVoices = new ElectromagneticSource[MAX_LOCAL_BOGIE_VOICES];
     private final GearboxSource[] gearVoices = new GearboxSource[MAX_LOCAL_BOGIE_VOICES];
     private final MotorMechanicalSource[] mechVoices = new MotorMechanicalSource[MAX_LOCAL_BOGIE_VOICES];
@@ -44,6 +45,8 @@ public final class CabinTransfer {
     private final AuxiliarySource auxiliarySource;
 
     // 3 external paths + inter-car transfer filter banks (continuous state)
+    private final BiquadFilter isolation = new BiquadFilter();
+    private final BiquadFilter grille = new BiquadFilter();
     private final BiquadFilter floorMode = new BiquadFilter();
     private final BiquadFilter shellMode = new BiquadFilter();
     private final BiquadFilter glazingLp = new BiquadFilter();
@@ -78,6 +81,7 @@ public final class CabinTransfer {
         long s = seedOffset * 0x9E3779B97F4A7C15L;
         this.resolver = new LocalSourceResolver(maxCarriages);
         for (int i = 0; i < MAX_LOCAL_BOGIE_VOICES; i++) {
+            mounts[i] = new MountRadiation(maxBlockSamples);
             emVoices[i] = new ElectromagneticSource((1001L + i * 97L) ^ s);
             gearVoices[i] = new GearboxSource((2003L + i * 89L) ^ s);
             mechVoices[i] = new MotorMechanicalSource((3007L + i * 83L) ^ s);
@@ -209,7 +213,7 @@ public final class CabinTransfer {
                     float rad = bp.radiationGain * normWeight;
                     if (emGain > 0.0f && bp.motorProfileRef != null) {
                         MotorAcousticProfile mp = preset.getMotor(bp.motorProfileRef);
-                        emVoices[voiceIdx].renderBlock(mp, bs.motor, voiceScratch, frames, sampleRate, 1.0f);
+                        mounts[voiceIdx].render(emVoices[voiceIdx], mp, bs.motor, voiceScratch, frames, sampleRate, 1, carProfile);
                         if (hop == 0 || "OFF".equals(lastActiveStageId)) {
                             lastActiveStageId = emVoices[voiceIdx].getActiveStageId();
                         }
@@ -236,7 +240,7 @@ public final class CabinTransfer {
         if (wrGain > 0.0f && selfWrProfile != null) {
             wheelRailSelf.renderBlock(selfWrProfile, snap.trainSpeedMps, snap.events.curveFlangeIntensity,
                     wheelBuf, frames, sampleRate);
-            scaleAndPeak(wheelBuf, frames, wrGain, busPeaks, SourceBus.WHEEL_RAIL.ordinal());
+            scaleAndPeak(wheelBuf, frames, wrGain * rollingTransfer(snap.trainSpeedMps), busPeaks, SourceBus.WHEEL_RAIL.ordinal());
         }
 
         // Parametric aerodynamic noise (carbody + bogie cavity + optional roof pantograph)
@@ -270,6 +274,10 @@ public final class CabinTransfer {
         if (axGain > 0.0f) {
             auxiliarySource.renderBlock(carProfile.interiorAuxiliaryGain * axGain,
                     carProfile.interiorHvacCenterHz, auxBuf, frames, sampleRate);
+            // The grille transmits more airflow than the low fan fundamental.
+            grille.configure(BiquadFilter.FilterType.LOWSHELF, sampleRate,
+                    .61f * carProfile.interiorHvacCenterHz, .8f, -6);
+            grille.processBlockInPlace(auxBuf, frames);
             updatePeak(auxBuf, frames, busPeaks, SourceBus.AUXILIARY.ordinal());
         }
 
@@ -285,6 +293,9 @@ public final class CabinTransfer {
         floorMode.configure(BiquadFilter.FilterType.PEAKING, sampleRate, 92, 1.65f, 3.5f);
         shellMode.configure(BiquadFilter.FilterType.PEAKING, sampleRate, 245, 1.45f, 3.0f);
         glazingLp.configure(BiquadFilter.FilterType.LOWPASS, sampleRate, carProfile.airborneCutoffHz, 0.72f, 0);
+        // Estimated floor-panel transmission minimum. Attenuate a broad range
+        // of incoming vibration equally for all drives, including coasting.
+        isolation.configure(BiquadFilter.FilterType.PEAKING, sampleRate, 390, 1.05f, -7.5f);
         float sbG = carProfile.structureBorneGain;
         float abG = carProfile.airborneGain;
         float beG = carProfile.bodyExcitationGain;
@@ -299,11 +310,12 @@ public final class CabinTransfer {
             float panel = shellMode.processSample(bodyExcitationLp.processSample(aeroBuf[i]));
             float bodyExcPath = panel * beG + glazingLp.processSample(aeroBuf[i]) * abG;
 
-            float mono = (structPath + airPath + interCarPath + bodyExcPath) * fade + auxBuf[i];
+            float mono = (isolation.processSample(structPath + airPath + interCarPath) + bodyExcPath) * fade + auxBuf[i];
             // Subtle natural stereo width between structure-borne & airborne interior reflections
-            outL[i] += mono + (airPath - interCarPath) * 0.06f;
-            outR[i] += mono - (airPath - interCarPath) * 0.06f;
+            outL[i] += mono + (airPath - interCarPath) * 0.16f;
+            outR[i] += mono - (airPath - interCarPath) * 0.16f;
         }
+        isolation.flushState();
         floorMode.flushState();
         shellMode.flushState();
         glazingLp.flushState();
@@ -311,6 +323,15 @@ public final class CabinTransfer {
         airborneLp.flushState();
         bodyExcitationLp.flushState();
         interCarLp.flushState();
+    }
+
+    // Contact motion reaches the floor mechanically even when the radiated
+    // rolling pressure is small. Approximate the isolation rolloff with speed
+    // (v / wavelength). The input still falls to zero as the train stops.
+    static float rollingTransfer(float speedMps) {
+        float ratio = speedMps / 15;
+        float pole = 1 / (1 + ratio * ratio);
+        return 1 + 64 * pole * (float) Math.sqrt(pole);
     }
 
     private static void accumulateWithPeak(float[] src, float[] dst, int frames, float gain, float[] peaks, int busIdx) {

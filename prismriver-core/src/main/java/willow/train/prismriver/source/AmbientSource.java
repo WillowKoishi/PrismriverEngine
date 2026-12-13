@@ -23,6 +23,9 @@ public final class AmbientSource {
     private final NoiseGenerator gustNoise;
     private final BiquadFilter windLpL = new BiquadFilter();
     private final BiquadFilter windLpR = new BiquadFilter();
+    private final BiquadFilter platformAir = new BiquadFilter();
+    private final BiquadFilter platformSide = new BiquadFilter();
+    private float platformMix;
     private final BiquadFilter windBp = new BiquadFilter();
     private final BiquadFilter viaductBp = new BiquadFilter();
     private final BiquadFilter barrierBp = new BiquadFilter();
@@ -67,10 +70,10 @@ public final class AmbientSource {
 
         float blockDur = frames / sampleRate;
         float smooth = 1.0f - (float) Math.exp(-blockDur / 0.14f);
-        float targetViaduct = (envType == EnvironmentType.VIADUCT) ? 1.0f
-                : (envType == EnvironmentType.STATION_PLATFORM ? 0.30f : 0.0f);
-        float targetBarrier = (envType == EnvironmentType.NOISE_BARRIER) ? 1.0f
-                : (envType == EnvironmentType.STATION_PLATFORM ? 0.50f : 0.0f);
+        // The platform designation alone says nothing about a viaduct
+        // or a noise barrier. Actual canopy reflections follow their sources.
+        float targetViaduct = envType == EnvironmentType.VIADUCT ? 1 : 0;
+        float targetBarrier = envType == EnvironmentType.NOISE_BARRIER ? 1 : 0;
         viaductEnv += (targetViaduct - viaductEnv) * smooth;
         barrierEnv += (targetBarrier - barrierEnv) * smooth;
         tunnelEnv += ((envType == EnvironmentType.TUNNEL ? 1.0f : 0.0f) - tunnelEnv) * smooth;
@@ -83,13 +86,23 @@ public final class AmbientSource {
         float windGain = renderSharedEnvironmentBed
                 ? (profile.openFieldFloorGain + profile.naturalWindGain * windNorm * windNorm * 0.45f) * trans
                 : 0.0f;
+        // Reflected background at an open platform has a broader spectrum
+        // than wind in the open. It belongs to the scene, even between trains.
+        float station = !interior && envType == EnvironmentType.STATION_PLATFORM ? 1 : 0;
+        platformMix += (station - platformMix) * smooth;
+        float platformGain = renderSharedEnvironmentBed ? profile.openFieldFloorGain * platformMix : 0;
+        if (platformGain > 1e-6f) {
+            platformAir.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, 1280, 1.2f, 0);
+            platformSide.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, 2450, .85f, 0);
+            windGain -= .75f * platformGain * trans;
+        }
         float windCut = FastMath.clamp(220.0f + ambientWindMps * 42.0f, 180.0f, 1600.0f);
         windLpL.configure(BiquadFilter.FilterType.LOWPASS, sampleRate, windCut, 0.65f, 0.0f);
         windLpR.configure(BiquadFilter.FilterType.LOWPASS, sampleRate, windCut * 1.06f, 0.65f, 0.0f);
         windBp.configure(BiquadFilter.FilterType.BANDPASS, sampleRate,
                 FastMath.clamp(380.0f + ambientWindMps * 55.0f, 320.0f, 2200.0f), 1.4f, 0.0f);
 
-        // 2. Environment-coupled train-motion layers (Viaduct / Noise Barrier / Platform Canopy / Tunnel)
+        // 2. Environment-coupled train-motion layers (Viaduct / Noise Barrier / Tunnel)
         // CRITICAL: For a stationary EXTERIOR/platform listener, train-induced structure/reflection noise
         // MUST attenuate steeply with distance so distant high-speed trains do NOT raise the station noise floor!
         float extProximity = 1.0f;
@@ -142,6 +155,12 @@ public final class AmbientSource {
 
             float wL = windLpL.processSample(nL) * windGain * gustMod;
             float wR = windLpR.processSample(nR) * windGain * gustMod;
+            if (platformGain > 1e-6f) {
+                float mid = platformAir.processSample(nL + nR) * 1.50f;
+                float side = platformSide.processSample(nL - nR) * .61f;
+                wL += (mid + side) * platformGain;
+                wR += (mid - side) * platformGain;
+            }
             if (ambientWindMps > 2.0f) {
                 float whistle = windBp.processSample(nL + nR) * windGain * 0.28f * gustMod;
                 wL += whistle;

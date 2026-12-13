@@ -188,7 +188,7 @@ public final class PrismriverEngine implements AudioBlockRenderer {
         this.transientEvents = new TransientEventSource(22003L ^ seedMix);
         this.impactEvents = new AcousticEventQueue(eventQueueCapacity);
         this.impactSource = new WheelRailImpactSource(config.sampleRate, config.speedOfSoundMps, impactVoiceCount, config.maxCarriages, 23003L ^ seedMix);
-        this.brakeSources = new BrakeSourceRouter(config.sampleRate, config.maxCarriages, 24001L ^ seedMix, config.speedOfSoundMps);
+        this.brakeSources = new BrakeSourceRouter(config, 24001L ^ seedMix);
         this.safetyLimiter = new SoftLimiter(preset != null ? preset.tuning.limiterThreshold : 0.92f);
         this.stereoReverb = new StereoReverb(config.sampleRate);
         this.listeningSpace = new ListeningSpace(config.sampleRate);
@@ -629,7 +629,7 @@ public final class PrismriverEngine implements AudioBlockRenderer {
                     wheelBus, n, stats, preset);
             int brakeBus = SourceBus.BRAKE.ordinal();
             brakeSources.render(preset, snap, topo, effectiveMuted[brakeBus] ? 0 : effectiveBusGains[brakeBus],
-                    mixL, mixR, blockBusPeaks, brakeBus, n);
+                    mixL, mixR, blockBusPeaks, brakeBus, n, snapshotAgeSec);
 
             // Discrete/stateful events: compressor, pantograph arc, tunnel pressure and ear pressure
             // Pressure starts at the nose. Reflection and airflow changes follow the occupied car.

@@ -1,6 +1,7 @@
 package willow.train.prismriver.studio;
 
 import willow.train.prismriver.api.AudioConfig;
+import willow.train.prismriver.dsp.BiquadFilter;
 import willow.train.prismriver.graph.VehicleAcousticGraph;
 import willow.train.prismriver.profile.ProfileLoader;
 import willow.train.prismriver.runtime.PrismriverEngine;
@@ -11,15 +12,18 @@ import java.io.IOException;
 public final class StudioPassBalance {
     private static final int SR = 48000;
     private static final float SPEED = 350 / 3.6f;
+    private static final float PLATFORM_SPEED = 270 / 3.6f;
+    private static final float START_METERS = 140;
     private static final int WINDOW = SR / 20;
     private enum Mix { FULL, NO_GAPS, NO_ROOF, NO_ACCENT }
 
-    private static float[] pass(String model, float distance, Mix mix) throws IOException {
+    private static float[] pass(String model, float distance, Mix mix, float speed) throws IOException {
         var original = ProfileLoader.loadBuiltin(model);
         var p = ProfileLoader.fromJson(ProfileLoader.toJson(original));
         if (p.exterior.exteriorGapGain != original.exterior.exteriorGapGain
                 || p.exterior.exteriorPantographGain != original.exterior.exteriorPantographGain
                 || p.exterior.exteriorEndPassModulationDepth != original.exterior.exteriorEndPassModulationDepth
+                || p.getAero("crh380al_pantograph_aero").roofScatterGain != original.getAero("crh380al_pantograph_aero").roofScatterGain
                 || p.getAero("crh380al_pantograph_aero").vortexGain != original.getAero("crh380al_pantograph_aero").vortexGain)
             throw new AssertionError("Pass-by tuning lost in preset round trip");
         var graph = VehicleAcousticGraph.buildFormation(p);
@@ -27,11 +31,13 @@ public final class StudioPassBalance {
         if (mix == Mix.NO_ACCENT) p.exterior.exteriorCarPassModulationDepth = 0;
         var engine = new PrismriverEngine(AudioConfig.defaults(), p, graph, 1001L);
         var s = new StudioSimulator(engine, graph);
-        s.setScenario(distance < 10 ? StudioSimulator.Scenario.PLATFORM_HIGH_FLYBY : StudioSimulator.Scenario.FLYBY_350);
+        if (speed == PLATFORM_SPEED) s.setScenario(StudioSimulator.Scenario.PLATFORM_PASS_270);
+        else s.setScenario(distance < 10 ? StudioSimulator.Scenario.PLATFORM_HIGH_FLYBY : StudioSimulator.Scenario.FLYBY_350);
+        if (Math.abs(s.speedKmh / 3.6f - speed) > .01f) throw new AssertionError("Unexpected pass speed");
         s.listenerExtZ = distance;
-        s.trainHeadX = -140;
+        s.trainHeadX = -START_METERS;
         if (mix == Mix.NO_ROOF) p.exterior.exteriorPantographGain = 0;
-        int frames = (int) ((graph.getSnapshot().trainLength + 180) * SR / SPEED);
+        int frames = (int) ((graph.getSnapshot().trainLength + START_METERS + 40) * SR / speed);
         float[] out = new float[2 * frames], block = new float[512];
         for (int i = 0; i < frames; i += 256) {
             s.stepAndPublish(i == 0 ? 0 : 256f / SR);
@@ -42,11 +48,12 @@ public final class StudioPassBalance {
     }
 
     private static void compare(String model, float distance) throws IOException {
-        float[] full = pass(model, distance, Mix.FULL);
+        float[] full = pass(model, distance, Mix.FULL, SPEED);
         for (Mix mix : new Mix[]{Mix.NO_GAPS, Mix.NO_ROOF, Mix.NO_ACCENT}) {
-            float[] rest = pass(model, distance, mix);
+            float[] rest = pass(model, distance, mix, SPEED);
+            if (mix == Mix.NO_ROOF && model.equals("crh380al")) verifyRoofTiming(full, rest, SPEED, distance);
             double peakRise = 0, peakFraction = 0, sumDiff = 0, sumRest = 0;
-            for (int start = (int) (155 * SR / SPEED); start < full.length / 2 - 65 * SR / SPEED; start += WINDOW / 4) {
+            for (int start = (int) ((START_METERS + 15) * SR / SPEED); start < full.length / 2 - 65 * SR / SPEED; start += WINDOW / 4) {
                 double all = 0, base = 0, diff = 0;
                 for (int i = start * 2; i < (start + WINDOW) * 2; i++) {
                     double d = full[i] - rest[i];
@@ -67,7 +74,79 @@ public final class StudioPassBalance {
         }
     }
 
+    // Locate the difference signal in the two halves of the consist. Using
+    // the energy centroid avoids selecting an individual turbulence spike.
+    private static void verifyRoofTiming(float[] full, float[] rest, float speed, float distance) {
+        double[] power = new double[2], moment = new double[2], near = new double[2];
+        double[] ref = new double[2], mix = new double[2];
+        for (int channel = 0; channel < 2; channel++) {
+            var on = new BiquadFilter();
+            var off = new BiquadFilter();
+            on.configure(BiquadFilter.FilterType.BANDPASS, SR, 5500, 3.5f, 0);
+            off.configure(BiquadFilter.FilterType.BANDPASS, SR, 5500, 3.5f, 0);
+            for (int i = channel; i < full.length; i += 2) {
+                double x = speed * ((i / 2) / (double) SR - distance / 343) - START_METERS;
+                double a = on.processSample(full[i]), b = off.processSample(rest[i]);
+                int half = x < 201.5 ? 0 : 1;
+                // 26.5 m end car, 25 m middle cars. Roof sites on cars 5 and 13.
+                double offset = x - (26.5 + (3.5 + 8 * half) * 25);
+                double energy = (a - b) * (a - b);
+                power[half] += energy;
+                moment[half] += x * energy;
+                if (Math.abs(offset) < distance) {
+                    near[half] += energy;
+                    ref[half] += b * b;
+                    mix[half] += a * a;
+                }
+            }
+        }
+        double separation = moment[1] / power[1] - moment[0] / power[0];
+        for (int i = 0; i < 2; i++) {
+            if (!(near[i] > .50 * power[i] && mix[i] > 1.20 * ref[i] && Math.abs(separation - 200) < 8))
+                throw new AssertionError("Roof radiation too weak or misplaced at " + speed + " m/s, car "
+                        + (5 + i * 8) + ", near fraction " + near[i] / power[i] + ", spectral ratio "
+                        + mix[i] / ref[i] + ", spacing " + separation);
+        }
+        System.out.printf("CRH380AL roof events at %.0f km/h: %.3f s apart, %.1f m, band rise %.2f / %.2f dB%n",
+                3.6 * speed, separation / speed, separation,
+                10 * Math.log10(mix[0] / ref[0]), 10 * Math.log10(mix[1] / ref[1]));
+    }
+
+    private static void verifyCarrierComparison(String name) throws IOException {
+        var stock = ProfileLoader.loadBuiltin(name);
+        var trial = PrismriverStudioApp.carrierComparison(name);
+        var copy = ProfileLoader.fromJson(ProfileLoader.toJson(trial));
+        String ref = stock.getBogie(stock.defaultPoweredBogieProfileRef).motorProfileRef;
+        var original = stock.getMotor(ref).modulationStages;
+        var stages = copy.getMotor(ref).modulationStages;
+        if (trial.id.equals(stock.id) || stock.defaultCars != copy.defaultCars
+                || original.get(0).carrierRamp != null || original.get(0).carrierAt(20.5f) != 400
+                || original.get(1).carrierAt(42) != 1000 || stages.get(0).carrierAt(5) != 400
+                || stages.get(0).carrierAt(20.5f) != 600 || stages.get(0).carrierAt(32) != 800
+                || stages.get(1).carrierAt(42) != 800)
+            throw new AssertionError(name + " comparison and stock programs must remain distinct");
+        var em = new willow.train.prismriver.source.ElectromagneticSource(10);
+        var motor = copy.getMotor(ref);
+        stages.get(0).carrierSpreadHz = 0;
+        var state = new willow.train.prismriver.physics.MotorState();
+        state.tractionMode = willow.train.prismriver.api.TractionMode.TRACTION;
+        state.torqueNormalized = .7f;
+        for (float hz : new float[]{10, 20.5f, 30, 20.5f, 10}) {
+            state.statorFreqHz = hz;
+            var frame = em.evaluateSpectrum(motor, state, .02f);
+            float target = hz <= 11 ? 400 : hz >= 30 ? 800 : 600;
+            boolean found = false;
+            for (int i = 0; i < frame.count; i++)
+                if (Math.abs(frame.freqs[i] - (target + 2 * hz)) < .001f) found = true;
+            if (!found) throw new AssertionError(name + " missing carrier sideband at " + hz);
+        }
+    }
+
     static void verify() throws IOException {
+        verifyCarrierComparison("crh380a");
+        verifyCarrierComparison("crh380al");
+        verifyRoofTiming(pass("crh380al", 15, Mix.FULL, PLATFORM_SPEED),
+                pass("crh380al", 15, Mix.NO_ROOF, PLATFORM_SPEED), PLATFORM_SPEED, 15);
         compare("crh380a", 6.5f);
         compare("crh380al", 25);
     }

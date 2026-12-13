@@ -163,9 +163,30 @@ public final class PrismriverStudioApp extends JFrame {
     private boolean updatingUiFromSim = false;
     private long lastTickNanos, lastControlsNanos, lastMeterNanos;
 
+    // Load a fresh preset so editing or exporting the comparison cannot change
+    // the original program. Neither the curve nor its switch points are verified.
+    static VehiclePreset carrierComparison(String name) throws IOException {
+        var p = ProfileLoader.loadBuiltin(name);
+        p.id += "_carrier_trial";
+        p.displayName = (p.defaultCars == 8 ? "380A · 8 辆" : "380AL · 16 辆") + " · 变载波试验";
+        var bogie = p.getBogie(p.defaultPoweredBogieProfileRef);
+        var motor = p.getMotor(bogie.motorProfileRef);
+        var low = motor.modulationStages.get(0);
+        var mid = motor.modulationStages.get(1);
+        low.id = "trial_async_ramp";
+        low.carrierRamp = new ModulationStageProfile.CarrierRamp(11, 30, 800);
+        mid.id = "trial_async_plateau";
+        mid.annotatedCarrierHz = 800;
+        low.provenanceNote = mid.provenanceNote = "Estimated comparison only. "
+                + "400 to 800 Hz at 11 to 30 Hz stator frequency, then 800 Hz. No controller data.";
+        p.notes += " " + low.provenanceNote;
+        return p;
+    }
+
     public PrismriverStudioApp() throws IOException {
         super("PrismriverEngine 列车声学调试台 v0.3.0 (Windows / macOS)");
-        builtins = new VehiclePreset[]{ProfileLoader.loadBuiltin("crh380a"), ProfileLoader.loadBuiltin("crh380al")};
+        builtins = new VehiclePreset[]{ProfileLoader.loadBuiltin("crh380a"), ProfileLoader.loadBuiltin("crh380al"),
+                carrierComparison("crh380a"), carrierComparison("crh380al")};
         VehiclePreset preset = builtins[0];
         VehicleAcousticGraph graph = VehicleAcousticGraph.buildFormation(preset);
 
@@ -809,6 +830,7 @@ public final class PrismriverStudioApp extends JFrame {
             final CarbodyAcousticProfile c = car;
             addSectionHeader(eqReverbTunerPanel, "车底反射与客室隔声", ACCENT_AMBER);
             JPanel card = makeCard();
+            addFloatSlider(card, "车外通风辐射", c.exteriorVentilationGain, 0.0f, .5f, 1000, v -> c.exteriorVentilationGain = v);
             addFloatSlider(card, "车底传动系早期反射比", c.underframeReflection, 0.0f, 1.0f, 100, v -> c.underframeReflection = v);
             addFloatSlider(card, "客室 VVVF 音量系数", c.cabinVvvfGain, 0.0f, 1.5f, 100, v -> c.cabinVvvfGain = v);
             addFloatSlider(card, "结构传声增益", c.structureBorneGain, 0.0f, 1.2f, 100, v -> c.structureBorneGain = v);
@@ -898,11 +920,17 @@ public final class PrismriverStudioApp extends JFrame {
             card.add(makeBoldLabel(desc));
 
             if (st.mode == ModulationMode.ASYNCHRONOUS) {
-                JLabel cLbl = makeMutedLabel(String.format("载波频率: %.0f Hz", st.annotatedCarrierHz));
+                String caption = st.carrierRamp == null ? "载波频率 %.0f Hz" : "起始载波 %.0f Hz";
+                if (st.carrierRamp != null) {
+                    var ramp = st.carrierRamp;
+                    card.add(makeMutedLabel(String.format("定子 %.0f–%.0f Hz · 过渡至 %.0f Hz",
+                            ramp.startStatorHz(), ramp.endStatorHz(), ramp.endCarrierHz())));
+                }
+                JLabel cLbl = makeMutedLabel(String.format(caption, st.annotatedCarrierHz));
                 JSlider cSlider = makeSlider(200, 2200, Math.round(st.annotatedCarrierHz));
                 cSlider.addChangeListener(e -> {
                     st.annotatedCarrierHz = cSlider.getValue();
-                    cLbl.setText(String.format("载波频率: %.0f Hz", st.annotatedCarrierHz));
+                    cLbl.setText(String.format(caption, st.annotatedCarrierHz));
                 });
                 card.add(cLbl);
                 card.add(cSlider);

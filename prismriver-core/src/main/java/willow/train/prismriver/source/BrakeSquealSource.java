@@ -12,6 +12,7 @@ public final class BrakeSquealSource {
     private final ModalResonatorBank groan = new ModalResonatorBank(2);
     private final BiquadFilter discFlex = new BiquadFilter(), discRing = new BiquadFilter();
     private final BiquadFilter scrape = new BiquadFilter();
+    private final BiquadFilter upper = new BiquadFilter();
     private float discPhase, motion, instability, texture, susceptibility;
     private boolean ringing;
     private final int sampleRate;
@@ -38,11 +39,13 @@ public final class BrakeSquealSource {
         discFlex.resetState();
         discRing.resetState();
         scrape.resetState();
+        upper.resetState();
         // Broad structural bands informed by the Takami / Saga test stand
         // (DOI 10.1299/transjsme.16-00337). No measured CRH380A eigenfrequencies.
-        discFlex.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, 2000 * trim, 11, 0);
-        discRing.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, 3200 * trim, 16, 0);
-        scrape.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, 3900 * trim, 1.3f, 0);
+        discFlex.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, 2140 * trim, 45, 0);
+        discRing.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, 3600 * trim, 12, 0);
+        upper.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, 4650 * trim, 19, 0);
+        scrape.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, 5100 * trim, 1.8f, 0);
     }
     private float uniform() { return Math.max(1.0e-6f, (random.nextWhite() + 1) * .5f); }
     // A disc can sustain noisy vibration over several revolutions. Damping recovers
@@ -54,8 +57,12 @@ public final class BrakeSquealSource {
         if (discPhase >= 1) discPhase -= 1;
         float level = Float.isFinite(p.squealGain) ? FastMath.clamp(p.squealGain, 0, 1) : 0;
         float rate = Float.isFinite(p.squealRatePerSecond) ? FastMath.clamp(p.squealRatePerSecond, 0, 10) : 0;
-        float slide = FastMath.clamp((speed - .08f) / .8f, 0, 1)
-                * FastMath.clamp((6.5f - speed) / 1.7f, 0, 1);
+        // Contact travels at disc radius, not at wheel tread speed. The two
+        // overlapping instability ranges are estimates in sliding m/s.
+        float discRadius = Float.isFinite(p.discRadiusM) ? FastMath.clamp(p.discRadiusM, .01f, radius) : .25f;
+        float sliding = speed * discRadius / radius;
+        float slide = FastMath.clamp((sliding - .05f) / .50f, 0, 1)
+                * FastMath.clamp((6.0f - sliding) / 2.0f, 0, 1);
         float drive = Math.min(1, load * 2.1f) * slide;
         if (drive > 0 && rate > 0 && level > 0) {
             // Random field in distance. A revolution repeatedly changes normal load.
@@ -87,10 +94,15 @@ public final class BrakeSquealSource {
         if (envelope < 1e-7f && target == 0) return 0;
         float rotation = FastMath.sinTurnsUnit(discPhase);
         float friction = random.nextWhite() * (1 + .18f * rotation + .09f * FastMath.sinTurns(2 * discPhase));
-        float slow = FastMath.clamp(1 - speed / 6, 0, 1);
-        float ring = discRing.processSample(friction) * (1.55f - .8f * slow)
-                + discFlex.processSample(friction) * (.70f + 1.25f * slow);
-        return envelope * (.34f * scrape.processSample(friction) + ring);
+        // The disc modes remain near their natural frequencies. As sliding
+        // slows, the dominant mode changes and the rotation pulses spread out.
+        float low = FastMath.clamp((3.7f - sliding) / 1.2f, 0, 1);
+        low *= low * (3 - 2 * low);
+        float contact = friction * (1 + .24f * rotation * instability);
+        float flex = discFlex.processSample(contact);
+        float ring = (1.05f + 2.45f * low) * flex + (1.3f - .85f * low) * discRing.processSample(contact);
+        float edge = .26f * scrape.processSample(contact) + 1.05f * upper.processSample(contact);
+        return envelope * (ring + (.72f + .38f * low) * edge);
     }
 
     public float process(BrakeAcousticProfile p, float load, float speed) {

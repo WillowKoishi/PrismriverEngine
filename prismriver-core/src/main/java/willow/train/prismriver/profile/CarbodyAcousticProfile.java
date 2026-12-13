@@ -14,6 +14,8 @@ public final class CarbodyAcousticProfile {
     // Passenger cabin 3-path transfer
     /** Ratio of short reflected paths to direct drive sound. Zero bypasses the response. */
     public float underframeReflection = 0;
+    /** Distributed exterior air outlets on the auxiliary bus. */
+    public float exteriorVentilationGain = 0;
     public float cabinVvvfGain = 0.05f; // Dedicated cabin insulation factor for VVVF electromagnetic whine
     public float structureBorneCutoffHz = 440.0f;
     public float structureBorneGain = 0.27f;
