@@ -99,10 +99,10 @@ public final class TrainMeetingCoupler implements AudioBlockRenderer {
     // === Live Controls (written from UI/Game thread, lock-free volatile reads on audio thread) ===
     public volatile boolean enabled = false;
     public volatile float cabinInsulationCutoffHz = 1150.0f;   // 350..3500 Hz double-glazed wall transmission LPF
-    public volatile float oncomingTransmissionGain = 0.44f;    // 0..1.5 exterior sound leakage through cabin wall
+    public volatile float oncomingTransmissionGain = 0.86f;    // 0..1.5 exterior sound leakage through cabin wall
     public volatile float pressureWaveGain = 0.95f;            // 0..2.0 head/tail aerodynamic pressure wave
     public volatile float sidewallWakeGain = 0.85f;            // 0..2.0 narrow-gap turbulent roar
-    public volatile float carGapFlutterDepth = 0.36f;          // 0..0.85 carriage-gap buffeting modulation
+    public volatile float carGapFlutterDepth = 0.045f;          // 0..0.85 carriage-gap buffeting modulation
     public volatile float passingEarPressureDepth = 0.45f;     // 0..1.0 momentary cabin ear-pressure dip
     public volatile float stereoSideFocus = 0.78f;             // 0..1.0 left/right window localization
 
@@ -325,13 +325,11 @@ public final class TrainMeetingCoupler implements AudioBlockRenderer {
         // Overlap proximity for side-by-side narrow-gap turbulent shear wake
         boolean besideWindow = (headDelta <= 0.0f && tailDelta >= 0.0f);
         float targetBeside = besideWindow ? 1.0f : 0.0f;
-        float targetWake = 0.0f;
-        if (besideWindow) {
-            targetWake = 1.0f;
-        } else {
-            float nearestLong = Math.min(Math.abs(headDelta), Math.abs(tailDelta));
-            targetWake = (float) Math.exp(-(nearestLong * nearestLong) / (22.0f * 22.0f)) * 0.45f;
-        }
+        // Let the shear layer build continuously and disperse farther behind
+        // the train. The propagating wheel/rail field is rendered independently.
+        float separation = besideWindow ? 0 : Math.min(Math.abs(headDelta), Math.abs(tailDelta));
+        float wakeLength = spacing * (headDelta > 0 ? 4 : 8) + vRel * (headDelta > 0 ? .07f : .15f);
+        float targetWake = (float) Math.exp(-separation / wakeLength);
         float wakeStrength = Math.min(1.35f, targetWake * FastMath.clamp(sidewallWakeGain, 0.0f, 2.0f)
                 * FastMath.clamp(vRel / 155.0f, 0.0f, 1.6f)
                 * FastMath.clamp(vRel / 155.0f, 0.0f, 1.6f)
@@ -426,8 +424,8 @@ public final class TrainMeetingCoupler implements AudioBlockRenderer {
             float pink = noise.nextPink();
 
             float pulseTotal = (headPulseEnv + tailPulseEnv) * activeFade;
-            float subThump = pulseSubLp.processSample(brown * 1.85f + pink * 0.25f) * pulseTotal * 0.92f;
-            float airWhoosh = pulseWhooshBp.processSample(pink * 1.15f + brown * 0.45f) * pulseTotal * 0.45f;
+            float subThump = pulseSubLp.processSample(brown * 1.85f + pink * 0.25f) * pulseTotal * 0.21f;
+            float airWhoosh = pulseWhooshBp.processSample(pink * 1.15f + brown * 0.45f) * pulseTotal * 0.29f;
 
             float gapMod = 1.0f;
             if (besideBlend > 1.0e-4f && flutterDepth > 0.005f) {
@@ -438,8 +436,8 @@ public final class TrainMeetingCoupler implements AudioBlockRenderer {
             }
             float eddyMod = 1.0f + FastMath.clamp(eddySlow2 * 1.8f + eddyFast2 * 1.2f, -0.38f, 0.42f);
             float wEnv = wakeEnv * activeFade * gapMod * eddyMod;
-            float wakeLow = wakeLowLp.processSample(brown * 1.1f + pink * 0.65f) * wEnv * 0.40f;
-            float wakeMid = wakeMidBp.processSample(pink * 0.95f) * wEnv * 0.22f;
+            float wakeLow = wakeLowLp.processSample(brown * 1.1f + pink * 0.65f) * wEnv * 0.10f;
+            float wakeMid = wakeMidBp.processSample(pink * 0.95f) * wEnv * 0.135f;
 
             float sideSignal = airWhoosh + wakeLow * 0.55f + wakeMid;
             float cabinBodySignal = subThump + wakeLow * 0.45f;

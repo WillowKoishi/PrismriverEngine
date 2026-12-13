@@ -2,6 +2,8 @@ plugins {
     id 'application'
 }
 
+version = '0.3.0-SNAPSHOT'
+
 dependencies {
     implementation project(':prismriver-core')
     implementation project(':prismriver-openal')
@@ -9,6 +11,31 @@ dependencies {
 
 application {
     mainClass = 'willow.train.prismriver.studio.PrismriverStudioApp'
+}
+
+sourceSets {
+    verification {
+        compileClasspath += sourceSets.main.runtimeClasspath
+        runtimeClasspath += sourceSets.main.runtimeClasspath
+    }
+}
+
+def studioVerification = { JavaExec task ->
+    task.group = 'verification'
+    task.classpath = sourceSets.verification.runtimeClasspath
+    task.mainClass = 'willow.train.prismriver.studio.StudioAuditions'
+    task.jvmArgs '-Djava.awt.headless=true'
+}
+
+tasks.register('verifyScenarios', JavaExec) {
+    studioVerification(it)
+    args '--check'
+}
+tasks.named('check') { dependsOn tasks.named('verifyScenarios') }
+
+tasks.register('audition', JavaExec) {
+    studioVerification(it)
+    description = 'Exercise the Studio scenarios and export stereo listening examples.'
 }
 
 jar {

@@ -46,7 +46,7 @@ public final class TractionClusterAggregator {
     public int activeClusterCount = 0;
 
     // Cached dominant profile metadata (recomputed only when topologyVersion changes)
-    private long lastTopologyVersion = -1L;
+    private VehicleAcousticGraph.TopologySnapshot lastTopology;
     private String dominantProfileId = null;
     private String secondaryProfileId = null;
     private float dominantShare = 0.0f;
@@ -66,8 +66,8 @@ public final class TractionClusterAggregator {
      * Recomputes dominant & secondary profile IDs only when vehicle topology changes.
      */
     public void updateTopologyStatsIfNeeded(VehicleAcousticGraph.TopologySnapshot topo) {
-        if (topo == null || topo.version == lastTopologyVersion) return;
-        lastTopologyVersion = topo.version;
+        if (topo == null || topo == lastTopology) return;
+        lastTopology = topo;
         totalPoweredInTopology = topo.totalPoweredBogies;
         dominantProfileId = null;
         secondaryProfileId = null;
@@ -98,6 +98,12 @@ public final class TractionClusterAggregator {
      */
     public int aggregate(VehicleAcousticGraph.TopologySnapshot topo, AudioSnapshot snap,
                          ExteriorLineSourceConfig cfg, boolean nearLod) {
+        return aggregate(topo, snap, cfg, nearLod, null);
+    }
+
+    /** Optional per-bogie routing table, indexed by snapshot slot. */
+    public int aggregate(VehicleAcousticGraph.TopologySnapshot topo, AudioSnapshot snap,
+                         ExteriorLineSourceConfig cfg, boolean nearLod, int[] routes) {
         updateTopologyStatsIfNeeded(topo);
         activeClusterCount = 0;
         for (int i = 0; i < MAX_CLUSTERS; i++) {
@@ -114,6 +120,7 @@ public final class TractionClusterAggregator {
 
         int totalActivePowered = 0;
         for (int i = 0; i < snap.bogieCount; i++) {
+            if (routes != null) routes[i] = -1;
             BogieRuntimeState b = snap.bogies[i];
             if (!b.active || !b.powered || b.bogieProfileId == null) continue;
             totalActivePowered++;
@@ -143,6 +150,9 @@ public final class TractionClusterAggregator {
                 }
             }
 
+            if (routes != null) {
+                routes[i] = matchIdx >= 0 ? matchIdx : (activeClusterCount < maxClusters ? activeClusterCount : 0);
+            }
             if (matchIdx >= 0) {
                 TractionCluster cl = clusters[matchIdx];
                 int n = cl.bogieCount;

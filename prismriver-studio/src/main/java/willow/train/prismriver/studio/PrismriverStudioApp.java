@@ -132,7 +132,12 @@ public final class PrismriverStudioApp extends JFrame {
     private JComboBox<DopplerMode> dopplerModeBox;
     private JComboBox<ListenerType> listenerTypeBox;
     private JComboBox<EnvironmentType> envTypeBox;
+    private final VehiclePreset[] builtins;
+    private JComboBox<VehiclePreset> formationBox;
+    private JSpinner heightSpinner;
+    private JSlider windSlider;
     private JComboBox<StudioSimulator.Scenario> scenarioBox;
+    private JCheckBox mixedChk, slipChk;
     private JComboBox<TractionMode> tractionModeBox;
 
     private JSlider speedSlider;
@@ -156,27 +161,16 @@ public final class PrismriverStudioApp extends JFrame {
     private final JTextArea provenanceArea = new JTextArea();
 
     private boolean updatingUiFromSim = false;
-    private long lastTickNanos = System.nanoTime();
+    private long lastTickNanos, lastControlsNanos, lastMeterNanos;
 
     public PrismriverStudioApp() throws IOException {
-        super("PrismriverEngine 列车声学调试台 v0.2.2 (Windows / macOS)");
-        VehiclePreset preset = ProfileLoader.loadBuiltin("crh380al_6041l");
-        VehicleAcousticGraph graph = VehicleAcousticGraph.buildLinearFormation(
-                preset.defaultCars,
-                preset.defaultCarbodyProfileRef,
-                25.0f,
-                preset.defaultPoweredBogieProfileRef,
-                preset.defaultTrailerBogieProfileRef,
-                true);
+        super("PrismriverEngine 列车声学调试台 v0.3.0 (Windows / macOS)");
+        builtins = new VehiclePreset[]{ProfileLoader.loadBuiltin("crh380a"), ProfileLoader.loadBuiltin("crh380al")};
+        VehiclePreset preset = builtins[0];
+        VehicleAcousticGraph graph = VehicleAcousticGraph.buildFormation(preset);
 
         this.engine = new PrismriverEngine(AudioConfig.defaults(), preset, graph, 1001L);
-        VehicleAcousticGraph oncomingGraph = VehicleAcousticGraph.buildLinearFormation(
-                preset.defaultCars,
-                preset.defaultCarbodyProfileRef,
-                25.0f,
-                preset.defaultPoweredBogieProfileRef,
-                preset.defaultTrailerBogieProfileRef,
-                true);
+        VehicleAcousticGraph oncomingGraph = VehicleAcousticGraph.buildFormation(preset);
         this.oncomingEngine = new PrismriverEngine(AudioConfig.defaults(), preset, oncomingGraph, 2002L);
         this.meetingCoupler = new TrainMeetingCoupler(engine, oncomingEngine);
         this.simulator = new StudioSimulator(engine, graph);
@@ -194,6 +188,7 @@ public final class PrismriverStudioApp extends JFrame {
         refreshProvenanceReport();
         simulator.stepAndPublish(0.016f);
 
+        lastTickNanos = System.nanoTime();
         Timer timer = new Timer(16, e -> onUiTick());
         timer.start();
 
@@ -267,7 +262,7 @@ public final class PrismriverStudioApp extends JFrame {
         JButton saveJsonBtn = makeButton("保存JSON", BG_CARD);
         saveJsonBtn.addActionListener(e -> onSaveJson());
         JButton exportWavBtn = makeButton("导出WAV", new Color(46, 98, 156));
-        exportWavBtn.setToolTipText("导出 8 秒 48kHz 立体声 WAV 试听样本");
+        exportWavBtn.setToolTipText("导出 48 kHz 立体声 WAV（通过、站台进出站场景自动导出全程）");
         exportWavBtn.addActionListener(e -> onExportWav());
         controlsRight.add(loadJsonBtn);
         controlsRight.add(saveJsonBtn);
@@ -425,6 +420,25 @@ public final class PrismriverStudioApp extends JFrame {
 
         int row = 0;
         gc.gridx = 0; gc.gridy = row++; gc.gridwidth = 2;
+        formationBox = makeEnumCombo(builtins, model -> model.displayName == null ? model.id : model.displayName);
+        formationBox.addActionListener(e -> {
+            VehiclePreset selected = (VehiclePreset) formationBox.getSelectedItem();
+            if (selected == null || selected == engine.getPreset()) return;
+            engine.setPreset(selected);
+            oncomingEngine.setPreset(selected);
+            meetingSimulator.rebuildOncomingFormation();
+            simulator.listenerCarriageIndex = Math.min(simulator.listenerCarriageIndex, selected.defaultCars - 1);
+            simulator.rebuildFormationIfNeeded();
+            simulator.stepAndPublish(0);
+            outputModeBox.setSelectedItem(selected.tuning.defaultMode);
+            dopplerModeBox.setSelectedItem(selected.exterior.defaultDopplerMode);
+            updateProvenanceBanner();
+            rebuildAllTunerPanels();
+            refreshProvenanceReport();
+        });
+        p.add(formationBox, gc);
+
+        gc.gridy = row++;
         scenarioBox = new JComboBox<>(StudioSimulator.Scenario.values());
         scenarioBox.setFont(uiFont(Font.PLAIN, 12));
         scenarioBox.addActionListener(e -> {
@@ -445,6 +459,17 @@ public final class PrismriverStudioApp extends JFrame {
         stageBadge.setFont(uiFont(Font.BOLD, 12));
         stageBadge.setBorder(BorderFactory.createEmptyBorder(4, 6, 4, 6));
         p.add(stageBadge, gc);
+
+        gc.gridy = row++;
+        gc.gridwidth = 1;
+        gc.gridx = 0;
+        p.add(makeMutedLabel("车外听音高度 (m)"), gc);
+        gc.gridx = 1;
+        heightSpinner = new JSpinner(new SpinnerNumberModel(1.7, 0.1, 30.0, 0.1));
+        heightSpinner.addChangeListener(e -> {
+            if (!updatingUiFromSim) simulator.listenerHeight = ((Number) heightSpinner.getValue()).floatValue();
+        });
+        p.add(heightSpinner, gc);
 
         // --- 手动速度控制（滑块 + 精确数字框 + 快捷车速按钮） ---
         gc.gridwidth = 1;
@@ -583,12 +608,12 @@ public final class PrismriverStudioApp extends JFrame {
         row++;
 
         gc.gridx = 0; gc.gridy = row++; gc.gridwidth = 2;
-        JCheckBox mixedChk = makeCheckBox("混装转向架 (3-5号车换装替代 IGBT)", simulator.mixedBogiesEnabled);
+        mixedChk = makeCheckBox("混装转向架 (4-6号车换装替代 IGBT)", simulator.mixedBogiesEnabled);
         mixedChk.addActionListener(e -> simulator.setMixedBogiesEnabled(mixedChk.isSelected()));
         p.add(mixedChk, gc);
 
         gc.gridy = row++;
-        JCheckBox slipChk = makeCheckBox("1单元空转打滑 (+18% 频率聚类分裂)", simulator.wheelSlipUnit1Enabled);
+        slipChk = makeCheckBox("1单元空转打滑 (+18% 频率聚类分裂)", simulator.wheelSlipUnit1Enabled);
         slipChk.addActionListener(e -> simulator.wheelSlipUnit1Enabled = slipChk.isSelected());
         p.add(slipChk, gc);
 
@@ -598,7 +623,7 @@ public final class PrismriverStudioApp extends JFrame {
         p.add(pantoChk, gc);
 
         gc.gridy = row++;
-        JCheckBox decoupleChk = makeCheckBox("动态解编 4-5号车 (验证拓扑邻接更新)", simulator.decoupledAtMid);
+        JCheckBox decoupleChk = makeCheckBox("动态解编 5-6号车 (验证拓扑邻接更新)", simulator.decoupledAtMid);
         decoupleChk.addActionListener(e -> simulator.setDecoupledAtMid(decoupleChk.isSelected()));
         p.add(decoupleChk, gc);
 
@@ -620,7 +645,7 @@ public final class PrismriverStudioApp extends JFrame {
         gc.gridx = 0; gc.gridy = row++; gc.gridwidth = 2;
         p.add(windLbl, gc);
 
-        JSlider windSlider = makeSlider(0, 250, 45);
+        windSlider = makeSlider(0, 250, 45);
         windSlider.addChangeListener(e -> {
             simulator.ambientWindMps = windSlider.getValue() * 0.1f;
             windLbl.setText(String.format("自然环境风速: %.1f m/s", simulator.ambientWindMps));
@@ -706,7 +731,7 @@ public final class PrismriverStudioApp extends JFrame {
         tunInBtn.addActionListener(e -> {
             simulator.environmentType = EnvironmentType.TUNNEL;
             envTypeBox.setSelectedItem(EnvironmentType.TUNNEL);
-            engine.triggerTunnelPortal(true, Math.max(0.0f, simulator.speedKmh / 3.6f));
+            engine.triggerTunnelPortal(true, simulator.speedKmh / 3.6f);
         });
         gc.gridx = 0; gc.gridy = row; p.add(tunInBtn, gc);
 
@@ -714,7 +739,7 @@ public final class PrismriverStudioApp extends JFrame {
         tunOutBtn.addActionListener(e -> {
             simulator.environmentType = EnvironmentType.VIADUCT;
             envTypeBox.setSelectedItem(EnvironmentType.VIADUCT);
-            engine.triggerTunnelPortal(false, Math.max(0.0f, simulator.speedKmh / 3.6f));
+            engine.triggerTunnelPortal(false, simulator.speedKmh / 3.6f);
         });
         gc.gridx = 1; gc.gridy = row++; p.add(tunOutBtn, gc);
 
@@ -782,8 +807,9 @@ public final class PrismriverStudioApp extends JFrame {
         if (car == null) car = preset.getFallbackCarbody();
         if (car != null) {
             final CarbodyAcousticProfile c = car;
-            addSectionHeader(eqReverbTunerPanel, "客室 VVVF 隔声与传递衰减", ACCENT_AMBER);
+            addSectionHeader(eqReverbTunerPanel, "车底反射与客室隔声", ACCENT_AMBER);
             JPanel card = makeCard();
+            addFloatSlider(card, "车底传动系早期反射比", c.underframeReflection, 0.0f, 1.0f, 100, v -> c.underframeReflection = v);
             addFloatSlider(card, "客室 VVVF 音量系数", c.cabinVvvfGain, 0.0f, 1.5f, 100, v -> c.cabinVvvfGain = v);
             addFloatSlider(card, "结构传声增益", c.structureBorneGain, 0.0f, 1.2f, 100, v -> c.structureBorneGain = v);
             addFloatSlider(card, "车底空气传声增益", c.airborneGain, 0.0f, 1.0f, 100, v -> c.airborneGain = v);
@@ -930,7 +956,9 @@ public final class PrismriverStudioApp extends JFrame {
         VehiclePreset p = engine.getPreset();
         if (p == null) return;
 
-        AerodynamicAcousticProfile bodyAero = p.getAero("crh380al_carbody_aero");
+        var body = p.getCarbody(p.defaultCarbodyProfileRef);
+        var bogie = p.getBogie(p.defaultPoweredBogieProfileRef);
+        AerodynamicAcousticProfile bodyAero = body == null ? null : p.getAero(body.carbodyAeroProfileRef);
         if (bodyAero == null && !p.aerodynamics.isEmpty()) bodyAero = p.aerodynamics.values().iterator().next();
         if (bodyAero != null) {
             addSectionHeader(aeroAmbTunerPanel, "车体参数化气动 (" + bodyAero.profileId + ")", ACCENT_CYAN);
@@ -945,7 +973,7 @@ public final class PrismriverStudioApp extends JFrame {
             aeroAmbTunerPanel.add(Box.createVerticalStrut(6));
         }
 
-        AerodynamicAcousticProfile bogieAero = p.getAero("crh380al_bogie_aero");
+        AerodynamicAcousticProfile bogieAero = bogie == null ? null : p.getAero(bogie.aeroProfileRef);
         if (bogieAero != null) {
             addSectionHeader(aeroAmbTunerPanel, "转向架舱气动 (" + bogieAero.profileId + ")", ACCENT_CYAN);
             JPanel card = makeCard();
@@ -954,10 +982,14 @@ public final class PrismriverStudioApp extends JFrame {
             aeroAmbTunerPanel.add(Box.createVerticalStrut(6));
         }
 
-        AerodynamicAcousticProfile roofAero = p.getAero("crh380al_pantograph_aero");
+        AerodynamicAcousticProfile roofAero = body == null ? null : p.getAero(body.roofEquipmentAeroProfileRef);
         if (roofAero != null) {
             addSectionHeader(aeroAmbTunerPanel, "车顶受电弓气动 (" + roofAero.profileId + ")", ACCENT_AMBER);
             JPanel card = makeCard();
+            addFloatSlider(card, "车外受电弓增益", p.exterior.exteriorPantographGain, 0, 1, 100,
+                    v -> p.exterior.exteriorPantographGain = v);
+            addFloatSlider(card, "受电弓涡流啸声", roofAero.vortexGain, 0, 1, 100,
+                    v -> roofAero.vortexGain = v);
             addFloatSlider(card, "受电弓气动系数", roofAero.noiseCoefficient, 0.0f, 1.0f, 100, v -> roofAero.noiseCoefficient = v);
             addFloatSlider(card, "涡脱斯特劳哈尔系数", roofAero.vortexStrouhalFactor, 0.0f, 12.0f, 10, v -> roofAero.vortexStrouhalFactor = v);
             aeroAmbTunerPanel.add(card);
@@ -968,6 +1000,10 @@ public final class PrismriverStudioApp extends JFrame {
         if (amb != null) {
             addSectionHeader(aeroAmbTunerPanel, "环境声景与隧道声学", ACCENT_GREEN);
             JPanel card = makeCard();
+            addFloatSlider(card, "车间连接处气流", p.exterior.exteriorGapGain, 0, 1, 1000,
+                    v -> p.exterior.exteriorGapGain = v);
+            addFloatSlider(card, "地面反射系数", p.exterior.groundReflectionGain, 0, 1, 100,
+                    v -> p.exterior.groundReflectionGain = v);
             addFloatSlider(card, "自然风声增益", amb.naturalWindGain, 0.0f, 1.0f, 100, v -> amb.naturalWindGain = v);
             addFloatSlider(card, "高架箱梁低频共鸣", amb.viaductRumbleGain, 0.0f, 1.2f, 100, v -> amb.viaductRumbleGain = v);
             addFloatSlider(card, "声屏障反射混响", amb.noiseBarrierReflectionGain, 0.0f, 1.2f, 100, v -> amb.noiseBarrierReflectionGain = v);
@@ -1017,6 +1053,7 @@ public final class PrismriverStudioApp extends JFrame {
             addSectionHeader(mechEventsTunerPanel, "轮轨滚动与曲线轮缘啸叫", ACCENT_AMBER);
             JPanel card = makeCard();
             addFloatSlider(card, "轨道等效粗糙度", w.roughnessLevel, 0.0f, 1.5f, 100, v -> w.roughnessLevel = v);
+            addFloatSlider(card, "钢轨振动衰减 (dB/m)", w.railDecayDbPerMeter, .2f, 3f, 100, v -> w.railDecayDbPerMeter = v);
             addFloatSlider(card, "轮缘啸叫增益", w.flangeSquealGain, 0.0f, 1.0f, 100, v -> w.flangeSquealGain = v);
             addFloatSlider(card, "啸叫主模态 (Hz)", w.flangeSquealFreq1Hz, 1500.0f, 4500.0f, 1, v -> w.flangeSquealFreq1Hz = v);
             addFloatSlider(card, "钢轨接头冲击强度", w.railJointStrength, 0.0f, 0.8f, 100, v -> w.railJointStrength = v);
@@ -1029,15 +1066,14 @@ public final class PrismriverStudioApp extends JFrame {
     private interface FloatSetter { void set(float v); }
 
     private void addFloatSlider(JPanel card, String name, float initVal, float min, float max, int scale, FloatSetter setter) {
-        JLabel lbl = makeMutedLabel(scale == 1 ? String.format("%s: %.0f", name, initVal)
-                : (scale == 10 ? String.format("%s: %.1f", name, initVal) : String.format("%s: %.2f", name, initVal)));
+        String format = scale == 1 ? "%s: %.0f" : scale == 10 ? "%s: %.1f" : scale == 1000 ? "%s: %.3f" : "%s: %.2f";
+        JLabel lbl = makeMutedLabel(String.format(format, name, initVal));
         JSlider sl = makeSlider(Math.round(min * scale), Math.round(max * scale),
                 Math.max(Math.round(min * scale), Math.min(Math.round(max * scale), Math.round(initVal * scale))));
         sl.addChangeListener(e -> {
             float val = sl.getValue() / (float) scale;
             setter.set(val);
-            lbl.setText(scale == 1 ? String.format("%s: %.0f", name, val)
-                    : (scale == 10 ? String.format("%s: %.1f", name, val) : String.format("%s: %.2f", name, val)));
+            lbl.setText(String.format(format, name, val));
         });
         card.add(lbl);
         card.add(sl);
@@ -1065,7 +1101,7 @@ public final class PrismriverStudioApp extends JFrame {
         });
         sb.append("\n--- 齿轮箱 (Gearboxes) ---\n");
         p.gearboxes.values().forEach(g -> sb.append(String.format("• %s [%s] 齿数=%d/%d (%.3f)\n  %s\n",
-                g.profileId, formatProvenance(g.provenance), g.pinionTeeth, g.gearTeeth, g.gearRatio, g.provenanceNote)));
+                g.profileId, formatProvenance(g.provenance), g.gearTeeth, g.pinionTeeth, g.gearRatio, g.provenanceNote)));
 
         sb.append("\n--- 机械与轮轨 (Mechanicals & Wheel-Rail) ---\n");
         p.mechanicals.values().forEach(m -> sb.append(String.format("• %s [%s]\n  %s\n",
@@ -1084,9 +1120,10 @@ public final class PrismriverStudioApp extends JFrame {
                 c.profileId, formatProvenance(c.provenance), c.provenanceNote)));
 
         sb.append("\n--- 车外线声源 / 环境 / 调音 ---\n");
-        sb.append(String.format("• 车外线声源 [%s] LOD=%d/%d/%d/0\n",
-                formatProvenance(p.exterior.provenance),
-                p.exterior.lodNearSegments, p.exterior.lodMediumSegments, p.exterior.lodFarSegments));
+        sb.append(String.format("• 车外声源 [%s] 按车体、转向架、连接处和升弓位置布置，地面反射系数 %.2f\n",
+                formatProvenance(p.exterior.provenance), p.exterior.groundReflectionGain));
+        sb.append(String.format("• %d 辆，%.1f m，%d 台牵引电机\n",
+                p.defaultCars, simulator.getGraph().getSnapshot().trainLength, p.defaultMotorCount));
         sb.append(String.format("• 环境声景 %s [%s]\n  %s\n",
                 p.ambient.profileId, formatProvenance(p.ambient.provenance), p.ambient.provenanceNote));
         sb.append(String.format("• 混音与听感调校 [%s] EQ段数=%d 安全限幅=%.2f\n",
@@ -1100,8 +1137,8 @@ public final class PrismriverStudioApp extends JFrame {
         VehiclePreset p = engine.getPreset();
         if (p == null) return;
         provenanceBanner.setText(String.format(
-                "当前预设: %s  |  参考基线: %s  |  目标车型: %s  |  迁移核验: %s  |  数据来源: %s",
-                p.id, p.referenceProfileId, p.targetVehicle,
+                "%s   |   %.1f m   |   %d 台电机   |   迁移核验 %s   |   数据来源 %s",
+                p.displayName, simulator.getGraph().getSnapshot().trainLength, p.defaultMotorCount,
                 formatTransferability(p.transferability), formatProvenance(p.provenance)));
     }
 
@@ -1130,15 +1167,13 @@ public final class PrismriverStudioApp extends JFrame {
         if (fc.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
             try {
                 VehiclePreset loaded = ProfileLoader.loadFromFile(fc.getSelectedFile().toPath());
-                engine.setPreset(loaded);
-                oncomingEngine.setPreset(loaded);
-                simulator.rebuildFormationIfNeeded();
-                meetingSimulator.rebuildOncomingFormation();
-                outputModeBox.setSelectedItem(loaded.tuning.defaultMode);
-                dopplerModeBox.setSelectedItem(loaded.exterior.defaultDopplerMode);
-                updateProvenanceBanner();
-                rebuildAllTunerPanels();
-                refreshProvenanceReport();
+                AudioConfig config = engine.getConfig();
+                if (loaded.defaultCars < 1 || loaded.defaultCars > Math.min(config.maxCarriages, config.maxBogies / 2)) {
+                    throw new IOException("车厢数量超出音频引擎容量");
+                }
+                VehicleAcousticGraph.buildFormation(loaded); // validate references before replacing current preset
+                formationBox.addItem(loaded);
+                formationBox.setSelectedItem(loaded);
             } catch (Exception ex) {
                 JOptionPane.showMessageDialog(this, "加载 JSON 失败：\n" + ex.getMessage(),
                         "加载错误", JOptionPane.ERROR_MESSAGE);
@@ -1164,7 +1199,7 @@ public final class PrismriverStudioApp extends JFrame {
 
     private void onExportWav() {
         JFileChooser fc = new JFileChooser();
-        fc.setDialogTitle("导出 8 秒 48kHz 立体声 WAV 试听样本");
+        fc.setDialogTitle("导出 48 kHz 立体声 WAV（通过、站台进出站场景自动导出全程）");
         fc.setSelectedFile(new java.io.File("prismriver_export_" + engine.getOutputMode().name().toLowerCase() + ".wav"));
         if (fc.showSaveDialog(this) == JFileChooser.APPROVE_OPTION) {
             Path out = fc.getSelectedFile().toPath();
@@ -1173,25 +1208,46 @@ public final class PrismriverStudioApp extends JFrame {
             try {
                 int sr = engine.getConfig().sampleRate;
                 int block = engine.getConfig().blockSamples;
+                boolean completeScene = !meetingCoupler.enabled && simulator.listenerType == ListenerType.EXTERIOR
+                        && (simulator.scenario.isConstantSpeedPass() || simulator.scenario.isArrival()
+                        || simulator.scenario.isDeparture());
+                PrismriverEngine renderer = engine;
+                StudioSimulator scene = simulator;
                 int totalFrames = sr * 8;
+                if (completeScene) {
+                    // Start with fresh histories and leave the live simulation untouched.
+                    renderer = new PrismriverEngine(engine.getConfig(), engine.getPreset(), simulator.getGraph());
+                    renderer.setOutputMode(engine.getOutputMode());
+                    renderer.setDopplerMode(engine.getDopplerMode());
+                    renderer.setMasterGain(engine.getMasterGain());
+                    renderer.setTractionBlowerEnabled(engine.isTractionBlowerEnabled());
+                    renderer.setAirCompressorEnabled(engine.isAirCompressorEnabled());
+                    renderer.setCurveFlangeIntensity(engine.getCurveFlangeIntensity());
+                    for (SourceBus bus : SourceBus.values()) {
+                        renderer.setBusMuted(bus, engine.isBusMuted(bus));
+                        renderer.setBusSolo(bus, engine.isBusSolo(bus));
+                    }
+                    scene = simulator.copyForPlatformExport(renderer);
+                    totalFrames = scene.platformFrames(sr);
+                }
                 float[] allStereo = new float[totalFrames * 2];
                 float[] tmp = new float[block * 2];
                 int rendered = 0;
                 float dt = block / (float) sr;
                 while (rendered < totalFrames) {
-                    simulator.stepAndPublish(dt);
+                    scene.stepAndPublish(completeScene && rendered == 0 ? 0 : dt);
                     if (meetingCoupler.enabled) {
                         meetingSimulator.stepAndPublish(dt);
                         meetingCoupler.renderBlock(tmp, block);
                     } else {
-                        engine.renderBlock(tmp, block);
+                        renderer.renderBlock(tmp, block);
                     }
                     int copyFrames = Math.min(block, totalFrames - rendered);
                     System.arraycopy(tmp, 0, allStereo, rendered * 2, copyFrames * 2);
                     rendered += copyFrames;
                 }
                 WavExporter.writePcm16Stereo(out, sr, allStereo, totalFrames);
-                JOptionPane.showMessageDialog(this, "已导出 8 秒 48kHz 立体声 WAV：\n" + out,
+                JOptionPane.showMessageDialog(this, String.format("已导出 %.2f 秒立体声 WAV%n%s", totalFrames / (float) sr, out),
                         "导出完成", JOptionPane.INFORMATION_MESSAGE);
             } catch (Exception ex) {
                 JOptionPane.showMessageDialog(this, "WAV 导出失败：\n" + ex.getMessage(),
@@ -1246,6 +1302,9 @@ public final class PrismriverStudioApp extends JFrame {
     private void syncControlsFromSim() {
         updatingUiFromSim = true;
         try {
+            if (scenarioBox.getSelectedItem() != simulator.scenario) scenarioBox.setSelectedItem(simulator.scenario);
+            mixedChk.setSelected(simulator.mixedBogiesEnabled);
+            slipChk.setSelected(simulator.wheelSlipUnit1Enabled);
             if (!speedSlider.getValueIsAdjusting()) {
                 speedSlider.setValue(Math.round(simulator.speedKmh * 10.0f));
             }
@@ -1260,6 +1319,9 @@ public final class PrismriverStudioApp extends JFrame {
             torqueReadout.setText(Math.round(simulator.torqueNormalized * 100.0f) + "%");
             tractionModeBox.setSelectedItem(simulator.tractionMode);
             listenerTypeBox.setSelectedItem(simulator.listenerType);
+            if (!windSlider.getValueIsAdjusting()) windSlider.setValue(Math.round(simulator.ambientWindMps * 10));
+            if (!fluxSlider.getValueIsAdjusting()) fluxSlider.setValue(Math.round(simulator.fluxNormalized * 100));
+            heightSpinner.setValue(Math.round(simulator.listenerHeight * 10) / 10.0);
             envTypeBox.setSelectedItem(simulator.environmentType);
         } finally {
             updatingUiFromSim = false;
@@ -1271,21 +1333,25 @@ public final class PrismriverStudioApp extends JFrame {
         float dt = Math.min(0.05f, Math.max(0.001f, (now - lastTickNanos) * 1.0e-9f));
         lastTickNanos = now;
 
-        float prevSpeed = simulator.speedKmh;
-        float prevAccel = simulator.manualAccelMps2;
         simulator.stepAndPublish(dt);
         meetingSimulator.stepAndPublish(dt);
-        if (simulator.scenario != StudioSimulator.Scenario.MANUAL
-                || Math.abs(simulator.speedKmh - prevSpeed) > 0.001f
-                || Math.abs(simulator.manualAccelMps2 - prevAccel) > 0.001f) {
-            syncControlsFromSim();
-        }
+        Component visible = centerTopTabs.getSelectedComponent();
+        if (visible == meetingPanel) meetingPanel.tickRepaint();
+        else if (visible == platformTestPanel) platformTestPanel.tickRepaint();
+        else trackPanel.repaint();
 
-        trackPanel.repaint();
-        platformTestPanel.tickRepaint();
-        meetingPanel.tickRepaint();
-        spectrumPanel.tickAnalysis();
+        // Keep the moving scene and simulation at frame rate. Meter text and
+        // slider model changes can cause the entire frame to be laid out again.
+        if (now - lastControlsNanos >= 48_000_000L) {
+            lastControlsNanos = now;
+            if (simulator.scenario != StudioSimulator.Scenario.MANUAL || simulator.manualAccelMps2 != 0
+                    || accelSlider.getValue() != 0) syncControlsFromSim();
+            if (visible == meetingPanel) meetingPanel.syncLocalControls();
+            spectrumPanel.tickAnalysis();
+        }
         systemMonitorPanel.tickUpdate();
+        if (now - lastMeterNanos < 100_000_000L) return;
+        lastMeterNanos = now;
 
         RenderStats stats = engine.getStats();
         float displayEarP = Math.max(stats.earPressureAmount, meetingCoupler.enabled ? meetingCoupler.vizEarPressureLevel : 0.0f);
@@ -1307,7 +1373,7 @@ public final class PrismriverStudioApp extends JFrame {
             ctxInfo = switch (stats.activeListenerType) {
                 case PASSENGER_CABIN -> String.format("客室局部=%d节车厢", stats.resolvedCabinCarriages);
                 case DRIVER_CAB -> "驾驶室独立路由";
-                case EXTERIOR -> String.format("LOD=%d段 | 牵引聚类=%d | 主导配置=%s(%.0f%%)",
+                case EXTERIOR -> String.format("车外声源=%d | 牵引聚类=%d | 主导配置=%s(%.0f%%)",
                         stats.activeLodSegments, stats.activeTractionClusters,
                         stats.dominantBogieProfile, stats.dominantBogieShare * 100.0f);
             };
@@ -1402,7 +1468,7 @@ public final class PrismriverStudioApp extends JFrame {
         return t.toUpperCase();
     }
 
-    private static String formatStageName(String stage) {
+    static String formatStageName(String stage) {
         if (stage == null) return "封锁";
         return switch (stage) {
             case "OFF" -> "封锁";

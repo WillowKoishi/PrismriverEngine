@@ -16,10 +16,12 @@ public final class ExteriorLineSourceConfig {
     public boolean lineSourceEnabled = true;
     public DopplerMode defaultDopplerMode = DopplerMode.HYBRID;
 
-    // Initial tunable LOD segments and distance thresholds (with hysteresis band)
-    public int lodNearSegments = 8;
-    public int lodMediumSegments = 4;
-    public int lodFarSegments = 1;
+    /** Pressure reflection coefficient at low frequencies. Zero disables the image path. */
+    public float groundReflectionGain = 0.44f;
+    /** Legacy JSON fields kept for round-trip compatibility. Sites now follow the graph. */
+    public int lodNearSegments;
+    public int lodMediumSegments;
+    public int lodFarSegments;
     public float nearToMediumDistMeters = 65.0f;
     public float mediumToFarDistMeters = 160.0f;
     public float cullDistMeters = 360.0f;
@@ -42,7 +44,12 @@ public final class ExteriorLineSourceConfig {
     public float exteriorGearboxGain = 1.20f;
     public float exteriorWheelRailGain = 4.00f;
     public float exteriorAeroGain = 5.00f;
+    /** Linear source weights before distance attenuation. Defaults preserve older JSON files. */
+    public float exteriorGapGain = .23f;
+    public float exteriorPantographGain = .86f;
     public float exteriorCarPassModulationDepth = 0.11f;
+    /** Negative keeps the previous shared head, tail and car accent control. */
+    public float exteriorEndPassModulationDepth = -1;
     /** Scales exterior Doppler pitch excursion [0.0 = off, 1.0 = full point-source theoretical]. */
     public float exteriorDopplerStrength = 0.25f;
 

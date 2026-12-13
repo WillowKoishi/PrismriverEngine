@@ -28,13 +28,17 @@ import java.awt.Insets;
 import java.awt.RenderingHints;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.awt.geom.Ellipse2D;
+import java.awt.geom.Line2D;
+import java.awt.geom.Rectangle2D;
+import java.awt.geom.RoundRectangle2D;
 
 /**
  * 独立「站台测试专场」交互面板（车外静止听音专用）。
  * 提供：
  * 1. 高铁站台 2D 俯视动态场景（站台雨棚、黄色安全线、可拖动静止乘客位置、16节编组通过与多普勒声线）
- * 2. 实时车外四源能量占比可视化（直观展示低速 VVVF/机械主导 -> 高速气动/轮轨淹没 VVVF）
- * 3. 一键站台测试工况（出站加速、进站制动、45/180/350/486.1 km/h 通过、一键重放通过）
+ * 2. 显示运行状态及四组总线的相对峰值
+ * 3. 一键站台测试工况（出站加速、进站制动、45/180/270/350/486.1 km/h 通过、一键重放通过）
  * 4. 车外专用声学算法实时参数滑块与站台距离滑块
  */
 public final class PlatformTestPanel extends JPanel {
@@ -94,11 +98,11 @@ public final class PlatformTestPanel extends JPanel {
         if (p == null) return;
         ExteriorLineSourceConfig c = p.exterior;
 
-        extTunerRow.add(makeCompactTuner("低速VVVF", c.exteriorEmLowSpeedGain, 0.2f, 2.5f, 100, v -> c.exteriorEmLowSpeedGain = v));
-        extTunerRow.add(makeCompactTuner("80+VVVF残留", c.exteriorEmHighSpeedFloor, 0.0f, 0.25f, 1000, v -> c.exteriorEmHighSpeedFloor = v));
+        extTunerRow.add(makeCompactTuner("低速VVVF", c.exteriorEmLowSpeedGain, 0.0f, 2.5f, 100, v -> c.exteriorEmLowSpeedGain = v));
+        extTunerRow.add(makeCompactTuner("高速VVVF", c.exteriorEmHighSpeedFloor, 0.0f, 0.25f, 1000, v -> c.exteriorEmHighSpeedFloor = v));
         extTunerRow.add(makeCompactTuner("多普勒强度", c.exteriorDopplerStrength, 0.0f, 1.0f, 100, v -> c.exteriorDopplerStrength = v));
-        extTunerRow.add(makeCompactTuner("车外气动", c.exteriorAeroGain, 0.5f, 5.0f, 100, v -> c.exteriorAeroGain = v));
-        extTunerRow.add(makeCompactTuner("车外轮轨", c.exteriorWheelRailGain, 0.5f, 4.0f, 100, v -> c.exteriorWheelRailGain = v));
+        extTunerRow.add(makeCompactTuner("车外气动", c.exteriorAeroGain, 0.5f, 8.0f, 100, v -> c.exteriorAeroGain = v));
+        extTunerRow.add(makeCompactTuner("车外轮轨", c.exteriorWheelRailGain, 0.5f, 8.0f, 100, v -> c.exteriorWheelRailGain = v));
         extTunerRow.add(makeCompactTuner("车厢节拍", c.exteriorCarPassModulationDepth, 0.0f, 0.65f, 100, v -> c.exteriorCarPassModulationDepth = v));
 
         extTunerRow.revalidate();
@@ -113,21 +117,30 @@ public final class PlatformTestPanel extends JPanel {
         gc.fill = GridBagConstraints.HORIZONTAL;
         gc.weightx = 1.0;
 
-        // Row 0: 6 One-click platform test scenarios + Replay button
-        JPanel btnRow = new JPanel(new GridLayout(1, 7, 4, 0));
+        // One-click platform tests and replay
+        JPanel btnRow = new JPanel(new GridLayout(1, 0, 3, 0));
         btnRow.setOpaque(false);
-        btnRow.add(makeScenarioBtn("出站起步", StudioSimulator.Scenario.PLATFORM_DEPART, new Color(38, 122, 86)));
-        btnRow.add(makeScenarioBtn("进站停靠", StudioSimulator.Scenario.PLATFORM_ARRIVE, new Color(138, 86, 42)));
+        btnRow.add(makeScenarioBtn("出站起步", StudioSimulator.Scenario.PLATFORM_SERVICE_DEPART, new Color(38, 122, 86)));
+        btnRow.add(makeScenarioBtn("常用进站", StudioSimulator.Scenario.PLATFORM_SERVICE_ARRIVAL, new Color(128, 94, 38)));
+        btnRow.add(makeScenarioBtn("缓速进站", StudioSimulator.Scenario.PLATFORM_SLOW_ARRIVAL, new Color(128, 94, 38)));
+        btnRow.add(makeScenarioBtn("进站快演", StudioSimulator.Scenario.PLATFORM_ARRIVE, new Color(138, 86, 42)));
         btnRow.add(makeScenarioBtn("低速45", StudioSimulator.Scenario.PLATFORM_LOW_PASS, new Color(46, 98, 156)));
         btnRow.add(makeScenarioBtn("中速180", StudioSimulator.Scenario.PLATFORM_MID_PASS, new Color(56, 84, 146)));
+        btnRow.add(makeScenarioBtn("通过270", StudioSimulator.Scenario.PLATFORM_PASS_270, new Color(94, 88, 148)));
         btnRow.add(makeScenarioBtn("飞站350", StudioSimulator.Scenario.PLATFORM_HIGH_FLYBY, new Color(156, 68, 56)));
         btnRow.add(makeScenarioBtn("极速486", StudioSimulator.Scenario.PLATFORM_RECORD_FLYBY, new Color(172, 48, 64)));
 
-        JButton replayBtn = makeBtn("重放通过", BG_CARD);
-        replayBtn.setToolTipText("将列车重新放置到站台前方进路处，立即再次听取通过全过程");
+        JButton replayBtn = makeBtn("重放场景", BG_CARD);
+        replayBtn.setToolTipText("从起始位置重新听取通过、进站或出站全过程");
         replayBtn.addActionListener(e -> {
             sim.listenerType = ListenerType.EXTERIOR;
-            sim.trainHeadX = sim.speedKmh < 80.0f ? -110.0f : (sim.speedKmh < 240.0f ? -260.0f : -360.0f);
+            if (sim.scenario.isArrival() || sim.scenario.isDeparture() || sim.scenario.isConstantSpeedPass()) {
+                float distance = sim.listenerExtZ;
+                var environment = sim.environmentType;
+                sim.setScenario(sim.scenario);
+                sim.listenerExtZ = distance;
+                sim.environmentType = environment;
+            } else sim.trainHeadX = sim.speedKmh < 80.0f ? -110.0f : (sim.speedKmh < 240.0f ? -260.0f : -360.0f);
             syncCallback.run();
         });
         btnRow.add(replayBtn);
@@ -224,6 +237,7 @@ public final class PlatformTestPanel extends JPanel {
         b.setBackground(bg);
         b.setForeground(Color.WHITE);
         b.setFont(PrismriverStudioApp.uiFont(Font.BOLD, 11));
+        b.setMargin(new Insets(3, 3, 3, 3));
         b.setFocusPainted(false);
         b.setOpaque(true);
         b.setBorderPainted(false);
@@ -316,18 +330,23 @@ public final class PlatformTestPanel extends JPanel {
             VehicleAcousticGraph graph = sim.getGraph();
             if (graph != null) {
                 int n = graph.getCarriages().size();
-                int carW = Math.max(6, (int) (25.0f * pxPerMeter) - 1);
+                var topology = graph.getSnapshot();
                 int carH = 14;
+                RoundRectangle2D.Float coach = new RoundRectangle2D.Float();
+                Rectangle2D.Float roof = new Rectangle2D.Float();
                 for (int c = 0; c < n; c++) {
                     VehicleAcousticGraph.CarriageNode cn = graph.getCarriages().get(c);
-                    float worldX = sim.trainHeadX - (c + 0.5f) * cn.lengthMeters;
-                    int sx = (int) (centerX + worldX * pxPerMeter) - carW / 2;
+                    float worldX = sim.trainHeadX - topology.centerFromHead[c];
+                    float carW = Math.max(6, cn.lengthMeters * pxPerMeter - 1);
+                    float sx = centerX + worldX * pxPerMeter - carW * .5f;
                     int sy = (int) trackY - carH / 2;
                     g2.setColor((c == 0 || c == n - 1) ? new Color(210, 224, 240) : new Color(75, 150, 220));
-                    g2.fillRoundRect(sx, sy, carW, carH, 4, 4);
-                    if (sim.roofPantographsEnabled && cn.hasRoofEquipment) {
+                    coach.setRoundRect(sx, sy, carW, carH, 4, 4);
+                    g2.fill(coach);
+                    if (sim.roofPantographsEnabled && cn.roofRaised) {
                         g2.setColor(new Color(255, 195, 65));
-                        g2.fillRect(sx + carW / 2 - 2, sy - 3, 4, 3);
+                        roof.setRect(sx + carW / 2 - 2, sy - 3, 4, 3);
+                        g2.fill(roof);
                     }
                 }
             }
@@ -338,16 +357,21 @@ public final class PlatformTestPanel extends JPanel {
             int lisSy = (int) FastMath.clamp(trackY + Math.abs(sim.listenerExtZ) * pxPerMeter * 4.0f, platTop + 6, platBot - 6);
 
             if (sim.listenerType == ListenerType.EXTERIOR) {
-                for (int s = 0; s < FiniteLineSource.MAX_SEGMENTS; s++) {
+                Line2D.Float ray = new Line2D.Float();
+                Ellipse2D.Float dot = new Ellipse2D.Float();
+                int count = fls.getActiveLodSegments();
+                for (int s = 0; s < count; s++) {
                     if (fls.vizSegWeight[s] <= 1.0e-4f) continue;
-                    int segSx = (int) (centerX + fls.vizSegX[s] * pxPerMeter);
+                    float segSx = centerX + (sim.trainHeadX + fls.vizOffsetFromNoseX[s]) * pxPerMeter;
                     int segSy = (int) trackY;
                     float dop = fls.vizSegDoppler[s];
                     Color col = dop >= 1.0f ? new Color(70, 215, 255, 180) : new Color(255, 110, 95, 180);
                     g2.setColor(new Color(col.getRed(), col.getGreen(), col.getBlue(), 60));
-                    g2.drawLine(segSx, segSy, lisSx, lisSy);
+                    ray.setLine(segSx, segSy, lisSx, lisSy);
+                    g2.draw(ray);
                     g2.setColor(col);
-                    g2.fillOval(segSx - 3, segSy - 3, 6, 6);
+                    dot.setFrame(segSx - 3, segSy - 3, 6, 6);
+                    g2.fill(dot);
                 }
             }
 
@@ -362,13 +386,13 @@ public final class PlatformTestPanel extends JPanel {
             // Top overlay status
             g2.setFont(PrismriverStudioApp.uiFont(Font.PLAIN, 11));
             g2.setColor(FG_TEXT);
-            String regime = sim.speedKmh < 40.0f ? "低速区：VVVF与机械声清晰主导"
-                    : (sim.speedKmh < 80.0f ? "中低速衰减区：VVVF迅速衰减，轮轨上升" : "80+高速区：VVVF基本不可闻，气动与轮轨主导");
-            g2.drawString(String.format("站台测试 [%.1f km/h | 马赫 %.3f] — %s | 车外VVVF权重: %.0f%%",
-                    sim.speedKmh, (sim.speedKmh / 3.6f) / 343.0f, regime, fls.vizExteriorEmSpeedWeight * 100.0f),
+            g2.drawString(String.format("站台测试  %.1f km/h  |  转矩 %+.1f%%  |  PWM %s  |  车外电磁传声系数 %.3f",
+                    sim.speedKmh, sim.torqueNormalized * 100.0f,
+                    PrismriverStudioApp.formatStageName(engine.getStats().activeModulationStage),
+                    fls.vizExteriorEmSpeedWeight),
                     10, 16);
 
-            // Bottom live exterior acoustic dominance stacked bar
+            // Relative bus peaks, not measured sound energy at the listener.
             int barX = 10;
             int barY = h - 22;
             int barW = w - 20;
@@ -398,9 +422,9 @@ public final class PlatformTestPanel extends JPanel {
             g2.setFont(PrismriverStudioApp.uiFont(Font.BOLD, 10));
             g2.setColor(Color.WHITE);
             String barText = total > 1.0e-5f
-                    ? String.format("实时车外能量占比 — VVVF %.0f%% | 机械/齿轮 %.0f%% | 轮轨 %.0f%% | 气动 %.0f%%",
+                    ? String.format("四组总线相对峰值 — VVVF %.0f%% | 机械/齿轮 %.0f%% | 轮轨 %.0f%% | 气动 %.0f%%",
                     100f * eEm / total, 100f * eMg / total, 100f * eWr / total, 100f * eAe / total)
-                    : "实时车外能量占比（点击上方「出站起步 / 低速45 / 飞站350」开始站台测试）";
+                    : "四组总线相对峰值（点击上方「出站起步 / 低速45 / 飞站350」开始站台测试）";
             g2.drawString(barText, barX + 6, barY + 11);
         }
     }

@@ -1,6 +1,7 @@
 package willow.train.prismriver.source;
 
 import willow.train.prismriver.api.ListenerType;
+import willow.train.prismriver.dsp.EarPath;
 import willow.train.prismriver.graph.LocalSourceResolver;
 import willow.train.prismriver.graph.VehicleAcousticGraph;
 import willow.train.prismriver.physics.AudioSnapshot;
@@ -16,6 +17,7 @@ public final class BrakeSourceRouter {
     private static final int VOICES = 12;
     private final Voice[] voices = new Voice[VOICES];
     private final BrakeActuatorSource[] valves;
+    private final EarPath[] valveEars;
     private final String[] valveCarriageIds;
     private final int[] selected = new int[VOICES];
     private final float[] distances = new float[VOICES];
@@ -30,18 +32,31 @@ public final class BrakeSourceRouter {
         long id, epoch, revision;
         boolean assigned, selected, stable;
         BrakeAcousticProfile profile;
-        float load, speed, left, right;
-        Voice(int sr, long seed) { friction = new BrakeFrictionSource(sr, seed); squeal = new BrakeSquealSource(sr, seed ^ 0x67111L); }
+        final EarPath ears;
+        float load, speed, pan, gain, prevPan, prevGain, floor;
+        Voice(int sr, long seed, float soundSpeed) {
+            friction = new BrakeFrictionSource(sr, seed);
+            squeal = new BrakeSquealSource(sr, seed ^ 0x67111L);
+            ears = new EarPath(sr, soundSpeed);
+        }
         void assign(long key, boolean stableId, long epoch, long revision, long seed) {
             id = key; stable = stableId; this.epoch = epoch; this.revision = revision;
-            assigned = true; friction.reset(seed ^ key); squeal.reset(seed ^ key ^ 0x67111L);
+            assigned = true; prevGain = prevPan = floor = 0; ears.reset();
+            friction.reset(seed ^ key); squeal.reset(seed ^ key ^ 0x67111L);
         }
     }
     public BrakeSourceRouter(int sampleRate, int maxCarriages, long seed) {
+        this(sampleRate, maxCarriages, seed, 343);
+    }
+    public BrakeSourceRouter(int sampleRate, int maxCarriages, long seed, float soundSpeed) {
         this.sampleRate = sampleRate; this.seed = seed; resolver = new LocalSourceResolver(maxCarriages);
         valves = new BrakeActuatorSource[maxCarriages]; valveCarriageIds = new String[maxCarriages];
-        for (int i = 0; i < VOICES; i++) voices[i] = new Voice(sampleRate, seed + i);
-        for (int i = 0; i < valves.length; i++) valves[i] = new BrakeActuatorSource(sampleRate, seed ^ (i * 983L));
+        valveEars = new EarPath[maxCarriages];
+        for (int i = 0; i < VOICES; i++) voices[i] = new Voice(sampleRate, seed + i, soundSpeed);
+        for (int i = 0; i < valves.length; i++) {
+            valves[i] = new BrakeActuatorSource(sampleRate, seed ^ (i * 983L));
+            valveEars[i] = new EarPath(sampleRate, soundSpeed);
+        }
     }
     private boolean local(int car) {
         for (int i = 0; i < resolver.resolvedCount; i++) if (resolver.resolvedCarriageIndices[i] == car) return true;
@@ -123,10 +138,19 @@ public final class BrakeSourceRouter {
             else if ((state.validMask & BrakeRuntimeState.NORMALIZED) != 0 && (omegaKnown || rolling))
                 normalizedPower = Math.min(1, finitePositive(state.frictionNormalized)) * Math.min(1, speed / 10);
             if (!Float.isFinite(normalizedPower)) normalizedPower = 0;
-            v.profile = profile; v.load = Math.min(1, (float) Math.sqrt(normalizedPower)); v.speed = speed;
+            v.profile = profile;
+            v.speed = speed;
+            // Disc instability depends on sliding AND force. Recover force from
+            // the supplied friction power using the known wheel speed only.
+            // Reference force estimated as rated power at 15 m/s.
+            float contact = profile.type == BrakeAcousticProfile.Type.DISC && speed > .08f
+                    ? normalizedPower * (15 / speed) : normalizedPower;
+            v.load = (float) Math.sqrt(Math.min(1, contact));
             v.friction.prepare(profile, normalizedPower, speed, sampleRate);
             float pan = pan(bs.x, bs.z, snap), gain = attenuation(distances[k], exterior);
-            v.left = gain * (1 - pan) * .5f; v.right = gain * (1 + pan) * .5f;
+            v.pan = pan;
+            v.gain = gain * (.687f + .12f * Math.abs(pan));
+            if (v.prevGain == 0) v.prevPan = pan;
         }
         for (Voice v : voices) if (v.assigned && !v.selected) {
             v.load = v.speed = 0; v.friction.prepare(null, 0, 0, sampleRate);
@@ -134,17 +158,24 @@ public final class BrakeSourceRouter {
         float peak = peaks[bus];
         for (Voice v : voices) {
             if (!v.assigned) continue;
+            float dp = (v.pan - v.prevPan) / frames, dg = (v.gain - v.prevGain) / frames;
+            float wall = 1 - (float) Math.exp(-2 * Math.PI * 1050 / sampleRate);
             for (int i = 0; i < frames; i++) {
-                float value = (v.friction.process() + v.squeal.process(v.profile, v.load, v.speed)) * busGain;
-                float l = value * v.left, r = value * v.right;
-                outL[i] += l; outR[i] += r; peak = Math.max(peak, Math.max(Math.abs(l), Math.abs(r)));
+                float value = v.friction.process() + v.squeal.process(v.profile, v.load, v.speed);
+                v.floor += (value - v.floor) * wall;
+                if (!exterior) value = v.floor * .92f + value * .08f;
+                peak = Math.max(peak, v.ears.add(value, v.prevPan + dp * i,
+                        (v.prevGain + dg * i) * busGain, outL, outR, i));
             }
+            v.prevPan = v.pan;
+            v.prevGain = v.gain;
             if (!v.selected && !v.friction.active() && !v.squeal.active()) v.assigned = false;
         }
         for (int c = 0; c < snap.carriageCount && c < valves.length; c++) {
             CarriageRuntimeState car = snap.carriages[c];
             if (valveCarriageIds[c] == null || !valveCarriageIds[c].equals(car.carriageId)) {
                 valves[c].reset(seed ^ (car.carriageId == null ? c : car.carriageId.hashCode()) ^ epoch);
+                valveEars[c].reset();
                 valveCarriageIds[c] = car.carriageId;
             }
             boolean audible = exterior || local(c);
@@ -154,11 +185,11 @@ public final class BrakeSourceRouter {
             valves[c].prepare(car.brakeActuator, p, snap.timestampNanos);
             if (!valves[c].active()) continue;
             float pan = pan(car.x, car.z, snap), gain = audible ? attenuation(dist, exterior) * busGain : 0;
-            float gl = gain * (1 - pan) * .5f, gr = gain * (1 + pan) * .5f;
+            gain *= .687f + .12f * Math.abs(pan);
             for (int i = 0; i < frames; i++) {
-                float value = valves[c].process(), l = value * gl, r = value * gr;
-                outL[i] += l; outR[i] += r; peak = Math.max(peak, Math.max(Math.abs(l), Math.abs(r)));
+                peak = Math.max(peak, valveEars[c].add(valves[c].process(), pan, gain, outL, outR, i));
             }
+            if (!valves[c].active()) valveEars[c].reset();
         }
         hasActive = false;
         for (Voice v : voices) if (v.assigned) { hasActive = true; break; }

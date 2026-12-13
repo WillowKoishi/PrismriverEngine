@@ -1,7 +1,5 @@
 # NeoForge 1.20.x / 1.21.x 接入指南
 
-> **验证状态说明**：`prismriver-core`、`prismriver-openal` 与 `OpenAlStreamingOutput` 的线程所有权、幂等启停、故障回滚、暂停恢复、欠载恢复及设备重载均已通过 Mock 自动化测试；**真实 Minecraft / NeoForge 实机运行验证目前为 `NOT VERIFIED`**，待模组端联调时完成实机验收。
-
 ## 1. Gradle 打包引入（Jar-in-Jar）
 
 `prismriver-core` 与 `prismriver-openal` 均编译为 **Java 17 字节码**且**零第三方依赖**，可直接用于 NeoForge 1.20.x（JDK 17）与 NeoForge 1.21.x（JDK 21）。
@@ -18,38 +16,27 @@ dependencies {
 }
 ```
 
-## 2. OpenAL 线程所有权模型（关键！）
+## 2. 客户端初始化与 OpenAL 流式输出
 
-`OpenAlStreamingOutput` 接受任意 `AudioBlockRenderer`（单车 `PrismriverEngine`、多车 `MultiVehicleAudioMixer` 或交会 `TrainMeetingCoupler`），并提供两种显式线程模型：
-
-1. **`HOST_MANAGED`（默认，Minecraft / NeoForge 强烈推荐）**：
-   - 宿主（Minecraft SoundEngine）拥有共享 OpenAL 上下文。
-   - **所有 AL 调用**（`initOpenAlResources()`、`serviceOnce()`、`reloadOpenAlResources()`、`disposeOpenAlResources()` / `close()`）均在宿主授权的同一个 OpenAL 音频线程上同步调用，避免跨线程访问线程局部 OpenAL Context / LWJGL `ALCapabilities`。
-2. **`DEDICATED_THREAD`（独立后端模式）**：
-   - 若独立程序需由专用后台线程管理自己的 OpenAL 上下文，传入 `ThreadOwnershipMode.DEDICATED_THREAD` 及 `ContextBinder`（负责在该线程内绑定/解绑 ALC 上下文与 `AL.createCapabilities`），调用 `start()` / `close()`。所有初始化、推流与资源销毁都在该同一线程完成。
-
-### 推荐接入示例（`HOST_MANAGED` 模式）
+默认的 `HOST_MANAGED` 模式使用 Minecraft 提供的 OpenAL 上下文。初始化、定期服务、重载和释放都在同一个持有上下文的音频线程上执行。下例的 `soundEngineExecutor` 代表宿主提供的调度器。独立后端可选 `DEDICATED_THREAD`，传入负责绑定上下文的 `ContextBinder` 后调用 `start()`。
 
 ```java
-VehiclePreset preset = ProfileLoader.loadBuiltin("crh380al_6041l");
-VehicleAcousticGraph graph = new VehicleAcousticGraph();
-// 按实际车厢拓扑填充 carriages / bogies / coupleCarriages(...)
+VehiclePreset preset = ProfileLoader.loadBuiltin("crh380a"); // 16 辆可选 "crh380al" 或 "crh380al_6041l"
+// 或从资源包加载: ProfileLoader.fromJson(jsonString)
 
-PrismriverEngine engine = new PrismriverEngine(AudioConfig.defaults(), preset, graph, /*instanceSeed=*/ 1001L);
+VehicleAcousticGraph graph = VehicleAcousticGraph.buildFormation(preset);
+// 自定义车辆也可以自行填充车厢、转向架和真实连接拓扑。
+
+PrismriverEngine engine = new PrismriverEngine(AudioConfig.defaults(), preset, graph);
 OpenAlStreamingOutput openAlOutput = new OpenAlStreamingOutput(
-        engine, // 或 MultiVehicleAudioMixer / TrainMeetingCoupler
+        engine,
         LwjglOpenAlBindings.create(),
         4, // 4 buffers x 512 frames (~42.6 ms cushion against MC GC pauses)
-        2, // 2 x 256-sample DSP blocks per OpenAL buffer
-        OpenAlStreamingOutput.ThreadOwnershipMode.HOST_MANAGED,
-        OpenAlStreamingOutput.ContextBinder.NO_OP
+        2  // 2 x 256-sample DSP blocks per OpenAL buffer
 );
-openAlOutput.setDiagnosticListener(msg -> LOGGER.warn("[PrismriverOpenAL] {}", msg));
-
-// 在 Minecraft SoundEngine 的音频线程上初始化：
 soundEngineExecutor.execute(openAlOutput::initOpenAlResources);
 
-// 每帧/定期在同一个音频线程上服务队列（零堆分配）：
+// 在音频线程定期调用，间隔应小于队列可播放时长
 soundEngineExecutor.execute(openAlOutput::serviceOnce);
 ```
 
@@ -73,25 +60,45 @@ openAlOutput.setPaused(Minecraft.getInstance().isPaused());
 openAlOutput.setOutputGain(Minecraft.getInstance().options.getSoundSourceVolume(SoundSource.MASTER));
 ```
 
+车外按快照中的实际转向架和车厢坐标发声。车体参考点约为轨面上 1.5 m，转向架参考点约为轨面上 0.5 m，位置单位为米，速度用 m/s。每个转向架需填写 active、powered、carriageIndex、bogieProfileId 及完整运动状态。roofEquipmentActive 表示当前升弓。编组或耦合变化后调用 engine.updateTopology(graph)，同时更新快照计数。车体和转向架数须在 AudioConfig 配置容量内。
+
+getActiveLodSegments() 现在返回有效传播位置数。遍历 vizSegX、vizSegZ、vizSegKind 等数组时读取一次这个数量即可。旧 JSON 的 lodNearSegments、lodMediumSegments 和 lodFarSegments 字段仅保留读写兼容性。传播裁剪由距离控制。详见[样车说明](CRH380A.md)。
+
 ## 4. 卸载 / 退出世界 / 音频设备重载
 
-- 退出世界时，在同一个宿主音频线程上调用 `openAlOutput.close()`（幂等，释放 Source 与 Buffers）。
-- 监听到 Minecraft 重载 `SoundManager` / 切换音频输出设备时，在宿主音频线程上调用 `openAlOutput.reloadOpenAlResources()` 重建 OpenAL 资源。
+- 退出世界时在宿主音频线程上调用 `openAlOutput.close()` 释放 OpenAL Source 与 Buffers。
+- 设备切换前调用 `disposeOpenAlResources()`，新上下文就绪后调用 `initOpenAlResources()`。在同一上下文中重建资源可用 `reloadOpenAlResources()`。
 
-## 5. 多列列车混音与场景底噪去重
+## 5. 环境状态与特殊声学事件开关 / 触发接口
 
-使用 `MultiVehicleAudioMixer`（同样实现 `AudioBlockRenderer`，可直接交给 `OpenAlStreamingOutput`）在线性 PCM 域混音并共用单一安全限幅器；不同列车实例传入不同 `instanceSeed` 即可自动去相关，且混音器会自动保证共享自然风/旷野底噪仅渲染一次，不随列车数量叠加：
+默认 `snap.listener.environmentType` 表示听音位当前环境。宿主若只知道车头所在环境，可以在每次发布快照前设 `snap.environmentAtTrainHead = true`。引擎会根据走行距离和客室所在车厢推算洞内反射与底声切换，驾驶室按车头处理。播放器可读取 `engine.getStats().activeEnvironmentType` 查看当前听音位的实际环境。传送或换向重建编组时更新 `snap.sessionEpoch`，避免沿用旧洞口位置。
+
+可在 `AudioSnapshot` 中直接写入，或通过 `PrismriverEngine` 的锁无关快捷方法触发：
 
 ```java
-PrismriverEngine trainA = new PrismriverEngine(AudioConfig.defaults(), preset, graphA, 1001L);
-PrismriverEngine trainB = new PrismriverEngine(AudioConfig.defaults(), preset, graphB, 2002L);
+// 1. 环境声学状态（切入/切出 TUNNEL 时自动触发隧道压力波与客室耳压感）
+snap.listener.environmentType = EnvironmentType.TUNNEL; // OPEN_FIELD / VIADUCT / NOISE_BARRIER / STATION_PLATFORM / TUNNEL
+snap.listener.setAmbientWind(windX, 0.0f, windZ);
 
-MultiVehicleAudioMixer sceneMixer = new MultiVehicleAudioMixer(AudioConfig.defaults(), 0.92f);
-sceneMixer.setEngines(trainA, trainB); // 自动去重共享环境底噪并校验配置一致性
+// 2. 连续开关与强度接口
+engine.setAirCompressorEnabled(true);   // 开启：拉起 + 脉动运行；关闭：自动触发卸荷泄气声
+engine.setTractionBlowerEnabled(true);  // 牵引冷却风机开关
+engine.setCurveFlangeIntensity(0.65f);  // 曲线轮缘啸叫强度 [0.0 .. 1.0]，按轨道曲率传入
 
-OpenAlStreamingOutput openAlOutput = new OpenAlStreamingOutput(sceneMixer, LwjglOpenAlBindings.create());
+// 3. 瞬态事件触发接口（零分配、线程安全）
+engine.triggerSwitchImpact(1.0f);             // 在听音位触发一次演示冲击
+engine.triggerPantographArc(0.9f);            // 受电弓离线高压电弧滋啪声
+engine.triggerTunnelPortal(true, speedMps);   // 手动触发进/出隧道压力波与耳压阻尼恢复
 ```
 
-## 轮轨冲击与制动声接入
+## 6. 多列列车同时经过（线性 PCM 混音）
 
-真实轮对事件、摩擦制动与阀门状态的单位、线程约束、旧预设迁移及已知限制见[轮轨冲击与制动声接入说明](WHEEL_RAIL_BRAKE_AUDIO.md)。
+当场景中同时存在多列列车（例如双车高速交会）时，可使用零分配 `MultiVehicleAudioMixer` 在线性振幅域混音并共用一个防削波安全限幅器：
+
+```java
+MultiVehicleAudioMixer sceneMixer = new MultiVehicleAudioMixer(AudioConfig.defaults(), 0.92f);
+sceneMixer.setEngines(trainEngineA, trainEngineB);
+// 音频线程调用 sceneMixer.renderBlock(stereoOut, 256)
+```
+
+为每列车传入不同的 `instanceSeed` 可以避免随机声源完全同步。真实轮对过岔的事件时序、摩擦制动及阀门状态见[轮轨冲击与制动声接入说明](WHEEL_RAIL_BRAKE_AUDIO.md)。车内交会可用 `TrainMeetingCoupler`，详见[完整接入指南](MC_MOD_INTEGRATION_GUIDE.md)。

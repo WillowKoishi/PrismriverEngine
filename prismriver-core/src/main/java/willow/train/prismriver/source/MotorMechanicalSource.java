@@ -22,12 +22,17 @@ public final class MotorMechanicalSource {
     private final BiquadFilter whirFilter = new BiquadFilter();
     private final BiquadFilter suspensionLp = new BiquadFilter();
     private final BiquadFilter blowerBp = new BiquadFilter();
-    private float blowerPhase = 0.0f;
+    private final BiquadFilter duct = new BiquadFilter();
+    private final float fanTrim;
+    private float blowerPhase, bladeSpeed = .88f, flow;
     private float smoothedBlower = 0.0f;
 
     public MotorMechanicalSource(long seed) {
         this.oscBank = new OscillatorBank(6, seed);
         this.noise = new NoiseGenerator(seed ^ 0x19F4A23BL);
+        // Separate fans never start with the same blade position or precisely the same rpm.
+        blowerPhase = .5f * (1 + noise.nextWhite());
+        fanTrim = 1 + .019f * noise.nextWhite();
     }
 
     public void renderBlock(MechanicalAcousticProfile profile, MotorState state,
@@ -76,21 +81,35 @@ public final class MotorMechanicalSource {
                 ? (0.65f + 0.35f * Math.abs(state.torqueNormalized))
                 : 0.45f;
         float targetBlower = blowerEnabled ? (profile.coolingBlowerGain * loadBoost) : 0.0f;
-        float alpha = 1.0f - (float) Math.exp(-(frames / sampleRate) / 0.18f);
-        smoothedBlower += (targetBlower - smoothedBlower) * alpha;
+        float targetSpeed = blowerEnabled ? .78f + .22f * loadBoost : .55f;
+        float blockTime = frames / sampleRate;
+        float inertia = targetSpeed > bladeSpeed ? .48f : 1.05f;
+        float nextSpeed = bladeSpeed + (targetSpeed - bladeSpeed) * (1 - (float) Math.exp(-blockTime / inertia));
+        float nextGain = smoothedBlower + (targetBlower - smoothedBlower) *
+                (1 - (float) Math.exp(-blockTime / (blowerEnabled ? .17f : .34f)));
 
-        if (smoothedBlower > 1.0e-4f) {
-            float bFreq = FastMath.clamp(profile.coolingBlowerFreqHz * dopplerFactor, 120.0f, 1400.0f);
-            blowerBp.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, bFreq * 1.45f, 1.2f, 0.0f);
-            float invSr = 1.0f / sampleRate;
+        if (Math.max(nextGain, smoothedBlower) > 1.0e-5f) {
+            float nominal = FastMath.clamp(profile.coolingBlowerFreqHz * dopplerFactor, 120, 1400) * fanTrim;
+            float bFreq = nominal * nextSpeed;
+            blowerBp.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, bFreq * 1.85f, .84f, 0);
+            duct.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, bFreq * .68f, .91f, 0);
+            float flowRate = 1 - (float) Math.exp(-FastMath.TWO_PI * 9 / sampleRate);
+            float pitchStep = (nextSpeed - bladeSpeed) / frames;
+            float gainStep = (nextGain - smoothedBlower) / frames;
             for (int i = 0; i < frames; i++) {
-                blowerPhase += bFreq * invSr;
-                if (blowerPhase >= 1.0f) blowerPhase -= 1.0f;
-                float air = blowerBp.processSample(noise.nextPink()) * 0.78f;
-                float tone = FastMath.sinTurnsUnit(blowerPhase) * 0.22f;
-                outBuffer[i] += (air + tone) * smoothedBlower;
+                float air = noise.nextWhite();
+                flow += flowRate * (air - flow);
+                blowerPhase += nominal * (bladeSpeed + pitchStep * i) * (1 + .08f * flow) / sampleRate;
+                if (blowerPhase >= 1) blowerPhase -= 1;
+                float blade = FastMath.sinTurnsUnit(blowerPhase);
+                float rush = .81f * blowerBp.processSample(air) + .84f * duct.processSample(noise.nextPink());
+                float hum = blade * .041f + FastMath.sinTurns(2 * blowerPhase) * .009f;
+                outBuffer[i] += (rush * (1 + .11f * blade) + hum) * (smoothedBlower + gainStep * i);
             }
             blowerBp.flushState();
+            duct.flushState();
         }
+        smoothedBlower = nextGain;
+        bladeSpeed = nextSpeed;
     }
 }

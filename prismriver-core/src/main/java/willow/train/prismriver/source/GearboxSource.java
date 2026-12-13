@@ -19,7 +19,7 @@ public final class GearboxSource {
     private float smoothedLoad = 0.0f;
 
     public GearboxSource(long seed) {
-        this.oscBank = new OscillatorBank(4, seed);
+        this.oscBank = new OscillatorBank(5, seed);
     }
 
     public void renderBlock(GearboxAcousticProfile profile, MotorState state,
@@ -38,12 +38,16 @@ public final class GearboxSource {
         smoothedLoad += (targetLoad - smoothedLoad) * alpha;
 
         float speedRamp = FastMath.clamp(state.speedMps / 12.0f, 0.0f, 1.0f);
-        float gain = profile.masterGain * smoothedLoad * speedRamp;
+        float gain = profile.masterGain * smoothedLoad * speedRamp / (1 + meshHz * meshHz / 3_600_000);
+        // Two shallow shaft-order sidebands broaden the mesh tone under load.
 
         oscBank.clearTargets();
         oscBank.setTarget(0, meshHz * dopplerFactor, profile.harmonic1Gain * gain, sampleRate);
         oscBank.setTarget(1, meshHz * 2.0f * dopplerFactor, profile.harmonic2Gain * gain, sampleRate);
         oscBank.setTarget(2, meshHz * 3.0f * dopplerFactor, profile.harmonic3Gain * gain, sampleRate);
+        float skirt = gain * profile.harmonic1Gain * rawLoad * 0.12f;
+        oscBank.setTarget(3, (meshHz - shaftHz) * dopplerFactor, skirt, sampleRate);
+        oscBank.setTarget(4, (meshHz + shaftHz) * dopplerFactor, skirt, sampleRate);
         oscBank.renderAdd(outBuffer, frames, sampleRate);
 
         housingResonance.configure(BiquadFilter.FilterType.PEAKING, sampleRate,

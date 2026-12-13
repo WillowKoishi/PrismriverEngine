@@ -39,6 +39,7 @@ public final class TripleBufferSnapshotExchange {
         for (int i = 0; i < slot.carriages.length; i++) slot.carriages[i].brakeActuator.reset();
         slot.sessionEpoch = 0;
         slot.simulationPaused = false;
+        slot.environmentAtTrainHead = false;
         return slot;
     }
 

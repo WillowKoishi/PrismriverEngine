@@ -24,6 +24,8 @@ import java.awt.GridBagLayout;
 import java.awt.GridLayout;
 import java.awt.Insets;
 import java.awt.RenderingHints;
+import java.awt.geom.Arc2D;
+import java.awt.geom.RoundRectangle2D;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 
@@ -86,9 +88,6 @@ public final class TrainMeetingPanel extends JPanel {
     }
 
     public void tickRepaint() {
-        if (meetingSim.isActive()) {
-            syncLocalControls();
-        }
         canvas.repaint();
     }
 
@@ -419,9 +418,12 @@ public final class TrainMeetingPanel extends JPanel {
             int curCar = (hostSim.listenerType == ListenerType.DRIVER_CAB)
                     ? 0 : Math.max(0, Math.min(hostCars - 1, hostSim.listenerCarriageIndex));
 
-            // Car c center is at (curCar - c) * 25m relative to listener at centerX
+            var layout = hostSim.getGraph().getSnapshot();
             float relMeters = (mx - centerX) / pxPerMeter;
-            int clickedCar = Math.round(curCar - (relMeters / 25.0f));
+            float fromHead = layout.centerFromHead[curCar] - relMeters;
+            int clickedCar = fromHead < 0 ? -1 : 0;
+            while (clickedCar >= 0 && clickedCar < hostCars &&
+                    fromHead > layout.centerFromHead[clickedCar] + .5f * layout.carriageLengths[clickedCar]) clickedCar++;
             if (clickedCar >= 0 && clickedCar < hostCars) {
                 hostSim.listenerType = ListenerType.PASSENGER_CABIN;
                 hostSim.listenerCarriageIndex = clickedCar;
@@ -493,11 +495,12 @@ public final class TrainMeetingPanel extends JPanel {
             int hostCars = hostSim.getGraph() != null ? hostSim.getGraph().getCarriages().size() : 16;
             int lisCar = (hostSim.listenerType == ListenerType.DRIVER_CAB)
                     ? 0 : Math.max(0, Math.min(hostCars - 1, hostSim.listenerCarriageIndex));
-            float carW = 25.0f * pxPerMeter;
+            var layout = hostSim.getGraph().getSnapshot();
             int carH = 12;
 
             for (int c = 0; c < hostCars; c++) {
-                float relCenterM = (lisCar - c) * 25.0f;
+                float carW = layout.carriageLengths[c] * pxPerMeter;
+                float relCenterM = layout.centerFromHead[lisCar] - layout.centerFromHead[c];
                 int x = Math.round(centerX + relCenterM * pxPerMeter - carW * 0.5f);
                 int cw = Math.max(4, Math.round(carW) - 1);
                 boolean isLis = (c == lisCar);
@@ -510,7 +513,7 @@ public final class TrainMeetingPanel extends JPanel {
                 }
             }
             // Host nose direction arrow (->)
-            float hostNoseX = centerX + (lisCar + 0.5f) * 25.0f * pxPerMeter;
+            float hostNoseX = centerX + layout.centerFromHead[lisCar] * pxPerMeter;
             g2.setColor(new Color(145, 220, 255));
             g2.setFont(PrismriverStudioApp.uiFont(Font.BOLD, 10));
             g2.drawString("本车 ->", Math.min(w - 52, Math.max(8, (int) hostNoseX + 4)), (int) hostY + 4);
@@ -518,24 +521,27 @@ public final class TrainMeetingPanel extends JPanel {
             // === Draw Oncoming Train B (moving left <- on adjacent track) ===
             int oncCars = meetingSim.oncomingCarCount;
             float oncHeadRelM = meetingSim.oncomingHeadRelX;
+            RoundRectangle2D.Float coach = new RoundRectangle2D.Float();
             for (int c = 0; c < oncCars; c++) {
-                float relCenterM = oncHeadRelM + (c + 0.5f) * 25.0f;
-                int x = Math.round(centerX + relCenterM * pxPerMeter - carW * 0.5f);
+                float carW = meetingSim.topology().carriageLengths[c] * pxPerMeter;
+                float relCenterM = oncHeadRelM + meetingSim.topology().centerFromHead[c];
+                float x = centerX + relCenterM * pxPerMeter - carW * .5f;
                 if (x + carW < -20 || x > w + 20) continue;
-                int cw = Math.max(4, Math.round(carW) - 1);
+                float cw = Math.max(4, carW - 1);
                 g2.setColor(c == 0 ? new Color(255, 142, 74) : COL_ONCOMING);
-                g2.fillRoundRect(x, (int) oncY - carH / 2, cw, carH, 3, 3);
+                coach.setRoundRect(x, oncY - carH * .5f, cw, carH, 3, 3);
+                g2.fill(coach);
             }
-            int oncNosePx = Math.round(centerX + oncHeadRelM * pxPerMeter);
+            float oncNosePx = centerX + oncHeadRelM * pxPerMeter;
             if (oncNosePx > -40 && oncNosePx < w + 40) {
                 // Aerodynamic bow pressure wave arcs ahead of oncoming nose
                 float vRelNorm = FastMath.clamp(meetingSim.getRelativeSpeedKmh() / 650.0f, 0.15f, 1.3f);
                 int alpha = Math.min(220, Math.round(160 * vRelNorm));
                 g2.setColor(new Color(255, 195, 85, alpha));
                 g2.setStroke(new BasicStroke(1.6f));
-                g2.drawArc(oncNosePx - 14, (int) oncY - 12, 20, 24, 115, 130);
+                g2.draw(new Arc2D.Float(oncNosePx - 14, oncY - 12, 20, 24, 115, 130, Arc2D.OPEN));
                 g2.setColor(new Color(255, 145, 85, alpha / 2));
-                g2.drawArc(oncNosePx - 22, (int) oncY - 18, 28, 36, 120, 120);
+                g2.draw(new Arc2D.Float(oncNosePx - 22, oncY - 18, 28, 36, 120, 120, Arc2D.OPEN));
 
                 g2.setColor(new Color(255, 175, 115));
                 g2.setFont(PrismriverStudioApp.uiFont(Font.BOLD, 10));

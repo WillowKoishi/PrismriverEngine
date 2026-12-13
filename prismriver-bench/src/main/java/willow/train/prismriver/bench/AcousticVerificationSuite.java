@@ -187,6 +187,18 @@ public final class AcousticVerificationSuite {
         for (int base = 0; base < grouped.length; base += 127)
             for (int j = base; j < Math.min(grouped.length, base + 127); j++) grouped[j] = b.process(p, .8f, 2);
         check(Arrays.equals(reference, grouped), "seeded squeal and hazard timing are independent of block partition");
+        double loaded = 0;
+        for (float sample : reference) loaded += sample * sample;
+        check(loaded > 1e-6, "low-speed disc contact excites structural bands");
+        for (float speed : new float[]{0, 2, 25}) {
+            a.reset(123);
+            double energy = 0;
+            for (int i = 0; i < 48000; i++) {
+                float sample = a.process(p, speed == 2 ? 0 : .8f, speed);
+                energy += sample * sample;
+            }
+            check(energy == 0, "disc ring requires sliding, load and low speed (control speed " + speed + ")");
+        }
     }
     private static void modalTest(int sr) {
         ModalResonatorBank b = new ModalResonatorBank(1); b.addMode(sr, 1000, .05f, 1);

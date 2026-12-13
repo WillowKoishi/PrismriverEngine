@@ -24,14 +24,38 @@ public final class ProfileLoader {
     private ProfileLoader() {}
 
     public static VehiclePreset loadBuiltin(String presetName) throws IOException {
-        String resourcePath = "/presets/" + presetName + ".json";
+        boolean shortSet = "crh380a".equals(presetName);
+        String file = shortSet || "crh380al".equals(presetName) ? "crh380al_6041l" : presetName;
+        String resourcePath = "/presets/" + file + ".json";
         try (InputStream is = ProfileLoader.class.getResourceAsStream(resourcePath)) {
             if (is == null) {
                 throw new IOException("Built-in preset not found: " + resourcePath);
             }
             String json = new String(is.readAllBytes(), StandardCharsets.UTF_8);
-            return fromJson(json);
+            VehiclePreset p = fromJson(json);
+            if (shortSet) {
+                p.id = p.targetVehicle = "crh380a";
+                p.displayName = "CRH380A · 8 辆 (6M2T)";
+                p.defaultCars = 8;
+                p.defaultPoweredCars = 6;
+                p.defaultMotorCount = 24;
+                p.pantographCars = new int[]{4, 6};
+                p.raisedPantographCars = new int[]{6};
+            }
+            return p;
         }
+    }
+
+    private static int[] carNumbers(JsonNode node) {
+        if (node == null || !node.isArray()) return null;
+        return node.asArray().stream().mapToInt(n -> n.asInt(-1)).toArray();
+    }
+
+    private static void putCarNumbers(JsonNode formation, String key, int[] cars) {
+        if (cars == null) return;
+        JsonNode list = JsonNode.array();
+        for (int car : cars) list.add(car);
+        formation.put(key, list);
     }
 
     public static VehiclePreset loadFromFile(Path path) throws IOException {
@@ -59,6 +83,10 @@ public final class ProfileLoader {
         JsonNode formation = root.get("formation");
         if (formation != null && formation.isObject()) {
             p.defaultCars = formation.getInt("cars", 16);
+            p.endCarLengthMeters = formation.getFloat("endCarLengthMeters", 0);
+            p.bogieSpacingMeters = formation.getFloat("bogieSpacingMeters", 0);
+            p.pantographCars = carNumbers(formation.get("pantographCars"));
+            p.raisedPantographCars = carNumbers(formation.get("raisedPantographCars"));
             p.defaultPoweredCars = formation.getInt("poweredCars", 14);
             p.defaultMotorCount = formation.getInt("motorCount", 56);
             p.formationValidationStatus = formation.getString("validationStatus", "verify");
@@ -262,6 +290,7 @@ public final class ProfileLoader {
         WheelRailAcousticProfile w = new WheelRailAcousticProfile(id);
         w.wheelDiameterMeters = n.getFloat("wheelDiameterMeters", w.wheelDiameterMeters);
         w.roughnessLevel = n.getFloat("roughnessLevel", w.roughnessLevel);
+        w.railDecayDbPerMeter = n.getFloat("railDecayDbPerMeter", w.railDecayDbPerMeter);
         w.velocityExponent = n.getFloat("velocityExponent", w.velocityExponent);
         w.referenceVelocityMps = n.getFloat("referenceVelocityMps", w.referenceVelocityMps);
         w.lowBandGain = n.getFloat("lowBandGain", w.lowBandGain);
@@ -290,6 +319,7 @@ public final class ProfileLoader {
         a.spectralSlope = n.getFloat("spectralSlope", a.spectralSlope);
         a.turbulenceScale = n.getFloat("turbulenceScale", a.turbulenceScale);
         a.vortexStrouhalFactor = n.getFloat("vortexStrouhalFactor", a.vortexStrouhalFactor);
+        a.vortexGain = n.getFloat("vortexGain", a.vortexGain);
         a.bowTailPressureWaveGain = n.getFloat("bowTailPressureWaveGain", a.bowTailPressureWaveGain);
         a.directivity = n.getFloat("directivity", a.directivity);
         a.interiorTransmission = n.getFloat("interiorTransmission", a.interiorTransmission);
@@ -373,6 +403,7 @@ public final class ProfileLoader {
     private static CarbodyAcousticProfile parseCarbody(String id, JsonNode n) {
         CarbodyAcousticProfile c = new CarbodyAcousticProfile(id);
         c.lengthMeters = n.getFloat("lengthMeters", c.lengthMeters);
+        c.underframeReflection = n.getFloat("underframeReflection", c.underframeReflection);
         c.cabinVvvfGain = n.getFloat("cabinVvvfGain", c.cabinVvvfGain);
         c.structureBorneCutoffHz = n.getFloat("structureBorneCutoffHz", c.structureBorneCutoffHz);
         c.structureBorneGain = n.getFloat("structureBorneGain", c.structureBorneGain);
@@ -405,6 +436,7 @@ public final class ProfileLoader {
         e.lineSourceEnabled = n.getBoolean("lineSourceEnabled", e.lineSourceEnabled);
         String dm = n.getString("defaultDopplerMode", e.defaultDopplerMode.name());
         try { e.defaultDopplerMode = DopplerMode.valueOf(dm.toUpperCase()); } catch (IllegalArgumentException ignored) {}
+        e.groundReflectionGain = n.getFloat("groundReflectionGain", e.groundReflectionGain);
         e.lodNearSegments = n.getInt("lodNearSegments", e.lodNearSegments);
         e.lodMediumSegments = n.getInt("lodMediumSegments", e.lodMediumSegments);
         e.lodFarSegments = n.getInt("lodFarSegments", e.lodFarSegments);
@@ -425,6 +457,9 @@ public final class ProfileLoader {
         e.exteriorGearboxGain = n.getFloat("exteriorGearboxGain", e.exteriorGearboxGain);
         e.exteriorWheelRailGain = n.getFloat("exteriorWheelRailGain", e.exteriorWheelRailGain);
         e.exteriorAeroGain = n.getFloat("exteriorAeroGain", e.exteriorAeroGain);
+        e.exteriorGapGain = n.getFloat("exteriorGapGain", e.exteriorGapGain);
+        e.exteriorPantographGain = n.getFloat("exteriorPantographGain", e.exteriorPantographGain);
+        e.exteriorEndPassModulationDepth = n.getFloat("exteriorEndPassModulationDepth", e.exteriorEndPassModulationDepth);
         e.exteriorCarPassModulationDepth = n.getFloat("exteriorCarPassModulationDepth", e.exteriorCarPassModulationDepth);
         e.exteriorDopplerStrength = n.getFloat("exteriorDopplerStrength", e.exteriorDopplerStrength);
         e.provenance = Provenance.fromString(n.getString("provenance", "ESTIMATED"), Provenance.ESTIMATED);
@@ -491,12 +526,16 @@ public final class ProfileLoader {
 
         JsonNode formation = JsonNode.object()
                 .put("cars", p.defaultCars)
+                .put("endCarLengthMeters", p.endCarLengthMeters)
+                .put("bogieSpacingMeters", p.bogieSpacingMeters)
                 .put("poweredCars", p.defaultPoweredCars)
                 .put("motorCount", p.defaultMotorCount)
                 .put("validationStatus", p.formationValidationStatus)
                 .put("defaultCarbodyProfileRef", p.defaultCarbodyProfileRef)
                 .put("defaultPoweredBogieProfileRef", p.defaultPoweredBogieProfileRef)
                 .put("defaultTrailerBogieProfileRef", p.defaultTrailerBogieProfileRef);
+        putCarNumbers(formation, "pantographCars", p.pantographCars);
+        putCarNumbers(formation, "raisedPantographCars", p.raisedPantographCars);
         root.put("formation", formation);
 
         JsonNode motors = JsonNode.object();
@@ -611,6 +650,7 @@ public final class ProfileLoader {
             wrs.put(w.profileId, JsonNode.object()
                     .put("wheelDiameterMeters", w.wheelDiameterMeters)
                     .put("roughnessLevel", w.roughnessLevel)
+                    .put("railDecayDbPerMeter", w.railDecayDbPerMeter)
                     .put("velocityExponent", w.velocityExponent)
                     .put("referenceVelocityMps", w.referenceVelocityMps)
                     .put("lowBandGain", w.lowBandGain)
@@ -640,6 +680,7 @@ public final class ProfileLoader {
                     .put("spectralSlope", a.spectralSlope)
                     .put("turbulenceScale", a.turbulenceScale)
                     .put("vortexStrouhalFactor", a.vortexStrouhalFactor)
+                    .put("vortexGain", a.vortexGain)
                     .put("bowTailPressureWaveGain", a.bowTailPressureWaveGain)
                     .put("directivity", a.directivity)
                     .put("interiorTransmission", a.interiorTransmission)
@@ -690,6 +731,7 @@ public final class ProfileLoader {
         for (CarbodyAcousticProfile c : p.carbodies.values()) {
             cars.put(c.profileId, JsonNode.object()
                     .put("lengthMeters", c.lengthMeters)
+                    .put("underframeReflection", c.underframeReflection)
                     .put("cabinVvvfGain", c.cabinVvvfGain)
                     .put("structureBorneCutoffHz", c.structureBorneCutoffHz)
                     .put("structureBorneGain", c.structureBorneGain)
@@ -727,6 +769,7 @@ public final class ProfileLoader {
                 .put("maxTractionClusters", e.maxTractionClusters)
                 .put("lineSourceEnabled", e.lineSourceEnabled)
                 .put("defaultDopplerMode", e.defaultDopplerMode.name())
+                .put("groundReflectionGain", e.groundReflectionGain)
                 .put("lodNearSegments", e.lodNearSegments)
                 .put("lodMediumSegments", e.lodMediumSegments)
                 .put("lodFarSegments", e.lodFarSegments)
@@ -747,6 +790,9 @@ public final class ProfileLoader {
                 .put("exteriorGearboxGain", e.exteriorGearboxGain)
                 .put("exteriorWheelRailGain", e.exteriorWheelRailGain)
                 .put("exteriorAeroGain", e.exteriorAeroGain)
+                .put("exteriorGapGain", e.exteriorGapGain)
+                .put("exteriorPantographGain", e.exteriorPantographGain)
+                .put("exteriorEndPassModulationDepth", e.exteriorEndPassModulationDepth)
                 .put("exteriorCarPassModulationDepth", e.exteriorCarPassModulationDepth)
                 .put("exteriorDopplerStrength", e.exteriorDopplerStrength)
                 .put("provenance", e.provenance.name()));

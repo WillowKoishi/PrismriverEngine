@@ -44,17 +44,23 @@ public final class CabinTransfer {
     private final AuxiliarySource auxiliarySource;
 
     // 3 external paths + inter-car transfer filter banks (continuous state)
+    private final BiquadFilter floorMode = new BiquadFilter();
+    private final BiquadFilter shellMode = new BiquadFilter();
+    private final BiquadFilter glazingLp = new BiquadFilter();
     private final BiquadFilter structureBorneLp = new BiquadFilter();
     private final BiquadFilter airborneLp = new BiquadFilter();
     private final BiquadFilter bodyExcitationLp = new BiquadFilter();
     private final BiquadFilter interCarLp = new BiquadFilter();
 
     // Crossfade smoothing when listener changes carriage
+    private long lastEpoch = Long.MIN_VALUE;
     private int lastCarriageIdx = -1;
     private float switchFade = 1.0f;
 
     // Pre-allocated block scratch buffers
     private final float[] voiceScratch;
+    private final UnderframeResponse localBay = new UnderframeResponse();
+    private final UnderframeResponse adjacentBay = new UnderframeResponse();
     private final float[] selfTractionBuf;
     private final float[] adjTractionBuf;
     private final float[] aeroBuf;
@@ -78,8 +84,8 @@ public final class CabinTransfer {
         }
         this.wheelRailSelf = new WheelRailSource(4011L ^ s);
         this.carbodyAero = new AerodynamicSource(5017L ^ s);
-        this.bogieAero = new AerodynamicSource(5519L ^ s);
-        this.roofAero = new AerodynamicSource(6023L ^ s);
+        this.bogieAero = new AerodynamicSource(5519L ^ s, AerodynamicSource.Region.CAVITY);
+        this.roofAero = new AerodynamicSource(6023L ^ s, AerodynamicSource.Region.ROOF);
         this.auxiliarySource = new AuxiliarySource(7031L ^ s);
 
         this.voiceScratch = new float[maxBlockSamples];
@@ -98,6 +104,19 @@ public final class CabinTransfer {
                             float[] busGains, boolean[] busMuted,
                             float[] outL, float[] outR, float[] busPeaks,
                             int frames, float sampleRate) {
+        renderBlock(preset, topo, snap, maxHops, maxDistanceMeters, busGains, busMuted, outL, outR, busPeaks,
+                frames, sampleRate, snap.listener.environmentType == willow.train.prismriver.api.EnvironmentType.TUNNEL);
+    }
+
+    private float tunnelAmount;
+
+    public void renderBlock(VehiclePreset preset, VehicleAcousticGraph.TopologySnapshot topo,
+                            AudioSnapshot snap, int maxHops, float maxDistanceMeters,
+                            float[] busGains, boolean[] busMuted,
+                            float[] outL, float[] outR, float[] busPeaks,
+                            int frames, float sampleRate, boolean insideTunnel) {
+        tunnelAmount += ((insideTunnel ? 1 : 0) - tunnelAmount)
+                * (1 - (float) Math.exp(-frames / (sampleRate * .095f)));
         for (int i = 0; i < frames; i++) {
             selfTractionBuf[i] = 0.0f;
             adjTractionBuf[i] = 0.0f;
@@ -109,8 +128,11 @@ public final class CabinTransfer {
 
         int lisCarIdx = Math.max(0, Math.min(snap.carriageCount - 1, snap.listener.carriageIndex));
 
-        if (lastCarriageIdx != lisCarIdx) {
+        if (lastCarriageIdx != lisCarIdx || lastEpoch != snap.sessionEpoch) {
+            lastEpoch = snap.sessionEpoch;
             lastCarriageIdx = lisCarIdx;
+            localBay.reset();
+            adjacentBay.reset();
             switchFade = 0.25f;
         }
         if (switchFade < 1.0f) {
@@ -223,8 +245,7 @@ public final class CabinTransfer {
             float relVy = lisCar.vy - snap.listener.ambientWindY;
             float relVz = lisCar.vz - snap.listener.ambientWindZ;
             float vRel = (float) Math.sqrt(relVx * relVx + relVy * relVy + relVz * relVz);
-            float tunnelMul = (snap.listener.environmentType == willow.train.prismriver.api.EnvironmentType.TUNNEL)
-                    ? preset.ambient.tunnelAeroBoost : 1.0f;
+            float tunnelMul = 1 + tunnelAmount * (preset.ambient.tunnelAeroBoost - 1);
 
             AerodynamicAcousticProfile bodyAeroProf = preset.getAero(carProfile.carbodyAeroProfileRef);
             if (bodyAeroProf != null) {
@@ -253,11 +274,17 @@ public final class CabinTransfer {
         }
 
         // Configure continuous 3-path cabin transfer + inter-car transfer filters
+        localBay.process(selfTractionBuf, frames, sampleRate, carProfile);
+        adjacentBay.process(adjTractionBuf, frames, sampleRate, carProfile);
         structureBorneLp.configure(BiquadFilter.FilterType.LOWPASS, sampleRate, carProfile.structureBorneCutoffHz, 0.72f, 0.0f);
         airborneLp.configure(BiquadFilter.FilterType.LOWPASS, sampleRate, carProfile.airborneCutoffHz, 0.70f, 0.0f);
         bodyExcitationLp.configure(BiquadFilter.FilterType.LOWPASS, sampleRate, carProfile.bodyExcitationCutoffHz, 0.75f, 0.0f);
         interCarLp.configure(BiquadFilter.FilterType.LOWPASS, sampleRate, carProfile.interCarCutoffHz, 0.70f, 0.0f);
 
+        // Low-Q floor and panel responses, driven by the local suspension, rolling and wind signals.
+        floorMode.configure(BiquadFilter.FilterType.PEAKING, sampleRate, 92, 1.65f, 3.5f);
+        shellMode.configure(BiquadFilter.FilterType.PEAKING, sampleRate, 245, 1.45f, 3.0f);
+        glazingLp.configure(BiquadFilter.FilterType.LOWPASS, sampleRate, carProfile.airborneCutoffHz, 0.72f, 0);
         float sbG = carProfile.structureBorneGain;
         float abG = carProfile.airborneGain;
         float beG = carProfile.bodyExcitationGain;
@@ -266,16 +293,20 @@ public final class CabinTransfer {
 
         for (int i = 0; i < frames; i++) {
             float selfRaw = selfTractionBuf[i] + wheelBuf[i] * 0.75f;
-            float structPath = structureBorneLp.processSample(selfRaw) * sbG;
+            float structPath = floorMode.processSample(structureBorneLp.processSample(selfRaw)) * sbG;
             float airPath = airborneLp.processSample(selfTractionBuf[i] + wheelBuf[i] * 0.45f) * abG;
             float interCarPath = interCarLp.processSample(adjTractionBuf[i]) * icG;
-            float bodyExcPath = bodyExcitationLp.processSample(aeroBuf[i]) * beG + aeroBuf[i] * 0.35f;
+            float panel = shellMode.processSample(bodyExcitationLp.processSample(aeroBuf[i]));
+            float bodyExcPath = panel * beG + glazingLp.processSample(aeroBuf[i]) * abG;
 
             float mono = (structPath + airPath + interCarPath + bodyExcPath) * fade + auxBuf[i];
             // Subtle natural stereo width between structure-borne & airborne interior reflections
             outL[i] += mono + (airPath - interCarPath) * 0.06f;
             outR[i] += mono - (airPath - interCarPath) * 0.06f;
         }
+        floorMode.flushState();
+        shellMode.flushState();
+        glazingLp.flushState();
         structureBorneLp.flushState();
         airborneLp.flushState();
         bodyExcitationLp.flushState();

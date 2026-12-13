@@ -27,7 +27,13 @@ public final class AerodynamicSource {
     private float highEddy1 = 0.0f, highEddy2 = 0.0f;
     private float cutoffDrift1 = 0.0f, cutoffDrift2 = 0.0f;
 
-    public AerodynamicSource(long seed) {
+    public enum Region { BODY, CAVITY, GAP, NOSE, WAKE, ROOF }
+    private final Region region;
+
+    public AerodynamicSource(long seed) { this(seed, Region.BODY); }
+
+    public AerodynamicSource(long seed, Region region) {
+        this.region = region;
         this.noise = new NoiseGenerator(seed ^ 0x3D9184F1L);
         this.eddyNoise = new NoiseGenerator(seed ^ 0x6B47E219L);
     }
@@ -60,11 +66,23 @@ public final class AerodynamicSource {
         float midHz = FastMath.clamp((380.0f + 520.0f * speedShift) * (1.0f + spectralDrift), 260.0f, 1650.0f);
         float highHz = FastMath.clamp((1600.0f + 2200.0f * speedShift) * (1.0f - spectralDrift * 0.7f), 1100.0f, 6200.0f);
 
+        // Broad region-dependent shapes. A Strouhal component moves with flow speed.
+        Region shape = profile.vortexStrouhalFactor > 0 ? Region.ROOF : region;
+        switch (shape) {
+            case ROOF -> { midHz = 190 + 320 * speedShift; highHz = 1200 + 1550 * speedShift; }
+            case NOSE -> { midHz *= 1.12f; highHz *= .91f; }
+            case WAKE -> { lowHz *= 0.72f; midHz *= 0.62f; highHz *= 0.65f; }
+            case GAP -> { midHz *= 1.35f; highHz *= 0.74f; }
+            case CAVITY -> { midHz *= 0.66f; highHz *= 0.58f; }
+            default -> { }
+        }
         lowFilter.configure(BiquadFilter.FilterType.LOWPASS, sampleRate, lowHz, 0.68f, 0.0f);
         midFilter.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, midHz, 0.78f, 0.0f);
         highFilter.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, highHz, 0.85f, 0.0f);
 
-        boolean hasVortex = profile.vortexStrouhalFactor > 0.1f && relativeAirSpeedMps > 20.0f;
+        float vortexGain = FastMath.clamp(profile.vortexGain, 0, 1)
+                * FastMath.clamp((relativeAirSpeedMps - 20) / 12, 0, 1);
+        boolean hasVortex = profile.vortexStrouhalFactor > 0.1f && vortexGain > 0;
         if (hasVortex) {
             float vortexHz = FastMath.clamp(relativeAirSpeedMps * profile.vortexStrouhalFactor * (1.0f + spectralDrift * 0.18f), 180.0f, 4500.0f);
             vortexFilter.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, vortexHz, 5.2f, 0.0f);
@@ -85,7 +103,7 @@ public final class AerodynamicSource {
         float gHigh = (float) Math.sqrt(1.0f / Math.max(1.0e-5f, aHigh)) * 0.36f;
 
         float turbDepth = FastMath.clamp(turbScale * 0.42f, 0.0f, 0.55f);
-        float lg = profile.lowBandGain;
+        float lg = profile.lowBandGain * (shape == Region.NOSE ? 0.45f : 0.84f);
         float mg = profile.midBandGain;
         float hg = profile.highBandGain * (float) Math.pow(2.0, profile.spectralSlope);
 
@@ -111,10 +129,10 @@ public final class AerodynamicSource {
             float wh = noise.nextWhite();
 
             float sample = lowFilter.processSample(br) * lg * lowMod
-                    + midFilter.processSample(pk) * mg
+                    + midFilter.processSample(0.85f * pk + 0.45f * wh) * mg
                     + highFilter.processSample(wh) * hg * highMod;
             if (hasVortex) {
-                sample += vortexFilter.processSample(wh) * 0.35f * highMod;
+                sample += vortexFilter.processSample(wh) * vortexGain * highMod;
             }
             outBuffer[i] += sample * amp * macroMod;
         }

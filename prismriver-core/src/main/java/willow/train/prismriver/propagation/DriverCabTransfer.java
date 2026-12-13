@@ -35,11 +35,15 @@ public final class DriverCabTransfer {
     private final AerodynamicSource bogieAeroVoice;
     private final AuxiliarySource cabAuxVoice;
 
+    private final BiquadFilter cabFloor = new BiquadFilter();
     private final BiquadFilter cabHighpass = new BiquadFilter();
     private final BiquadFilter cabTractionLowpass = new BiquadFilter();
     private final BiquadFilter cabWindshieldBand = new BiquadFilter();
 
     private final float[] scratch;
+    private int lastCab = -1;
+    private long lastEpoch = Long.MIN_VALUE;
+    private final UnderframeResponse bay = new UnderframeResponse();
     private final float[] tractionBuf;
     private final float[] aeroBuf;
     private final float[] wheelBuf;
@@ -57,8 +61,8 @@ public final class DriverCabTransfer {
         this.gearVoice = new GearboxSource(8203L ^ s);
         this.mechVoice = new MotorMechanicalSource(8307L ^ s);
         this.wheelVoice = new WheelRailSource(8411L ^ s);
-        this.noseAeroVoice = new AerodynamicSource(8513L ^ s);
-        this.bogieAeroVoice = new AerodynamicSource(8551L ^ s);
+        this.noseAeroVoice = new AerodynamicSource(8513L ^ s, AerodynamicSource.Region.NOSE);
+        this.bogieAeroVoice = new AerodynamicSource(8551L ^ s, AerodynamicSource.Region.CAVITY);
         this.cabAuxVoice = new AuxiliarySource(8617L ^ s);
         this.scratch = new float[maxBlockSamples];
         this.tractionBuf = new float[maxBlockSamples];
@@ -185,6 +189,13 @@ public final class DriverCabTransfer {
             busPeaks[SourceBus.AUXILIARY.ordinal()] = pk;
         }
 
+        if (lastCab != cabCarIdx || lastEpoch != snap.sessionEpoch) {
+            bay.reset();
+            lastCab = cabCarIdx;
+            lastEpoch = snap.sessionEpoch;
+        }
+        bay.process(tractionBuf, frames, sampleRate, carProfile);
+        cabFloor.configure(BiquadFilter.FilterType.LOWPASS, sampleRate, carProfile.airborneCutoffHz, 0.75f, 0);
         cabHighpass.configure(BiquadFilter.FilterType.HIGHPASS, sampleRate, carProfile.driverCabHighpassHz, 0.7f, 0.0f);
         cabTractionLowpass.configure(BiquadFilter.FilterType.LOWPASS, sampleRate, carProfile.driverCabLowpassHz, 0.72f, 0.0f);
         cabWindshieldBand.configure(BiquadFilter.FilterType.LOWPASS, sampleRate, 2600.0f, 0.65f, 0.0f);
@@ -196,11 +207,12 @@ public final class DriverCabTransfer {
         for (int i = 0; i < frames; i++) {
             float tr = cabTractionLowpass.processSample(tractionBuf[i]) * tG;
             float ae = cabWindshieldBand.processSample(aeroBuf[i]) * aG;
-            float wr = wheelBuf[i] * wG;
+            float wr = cabFloor.processSample(wheelBuf[i]) * wG;
             float sum = cabHighpass.processSample(tr + ae + wr) + auxBuf[i];
             outL[i] += sum;
             outR[i] += sum;
         }
+        cabFloor.flushState();
         cabHighpass.flushState();
         cabTractionLowpass.flushState();
         cabWindshieldBand.flushState();

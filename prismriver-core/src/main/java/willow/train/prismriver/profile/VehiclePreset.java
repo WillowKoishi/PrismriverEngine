@@ -22,6 +22,11 @@ public final class VehiclePreset {
 
     // Formation reference defaults (for studio demo & verification, never hardcoded into engine)
     public int defaultCars = 16;
+    public float endCarLengthMeters;
+    public float bogieSpacingMeters;
+    // One-based car numbers. Null keeps the legacy layout for older profiles.
+    public int[] pantographCars;
+    public int[] raisedPantographCars;
     public int defaultPoweredCars = 14;
     public int defaultMotorCount = 56;
     public String formationValidationStatus = "verify";

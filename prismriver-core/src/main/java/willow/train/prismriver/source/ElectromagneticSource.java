@@ -37,10 +37,14 @@ public final class ElectromagneticSource {
     private int prevStageIdx = -1;
     private float stageBlend = 1.0f; // 0 -> prevStage, 1 -> currentStage
     private float excitationEnv = 0.0f;
-    private float ditherPhase = 0.0f;
+    private float carrierDrift, driftTarget, windingMotion;
+    private final BiquadFilter windingBand = new BiquadFilter();
+    private float smoothedLoad, lastExcitedHz;
+    private final NoiseGenerator driftNoise;
 
     public ElectromagneticSource(long seed) {
-        this.oscBank = new OscillatorBank(SpectralFrame.MAX_PARTIALS, seed);
+        this.oscBank = new OscillatorBank(3 * SpectralFrame.MAX_PARTIALS, seed);
+        driftNoise = new NoiseGenerator(seed ^ 0x2B558AB1L);
         this.noise = new NoiseGenerator(seed ^ 0x5A3C91E7L);
         for (int i = 0; i < MAX_RESONANCES; i++) {
             resonanceFilters[i] = new BiquadFilter();
@@ -79,8 +83,14 @@ public final class ElectromagneticSource {
                 || state.tractionMode == TractionMode.HOLD_EXCITED;
 
         float targetExc = excited ? 1.0f : 0.0f;
+        // The flux floor can keep a carrier ringing until the inverter turns off.
+        // Follow the fading braking current before that cut, leaving standstill hold independent.
+        if (state.tractionMode == TractionMode.REGEN_BRAKING) {
+            float current = FastMath.clamp(Math.abs(state.torqueNormalized) / .32f, 0, 1);
+            targetExc *= current * (2 - current);
+        }
         // Smooth excitation envelope (~35 ms attack/release) to avoid clicks on traction/coasting transitions
-        float envCoeff = 1.0f - (float) Math.exp(-blockDurationSeconds / 0.035f);
+        float envCoeff = 1.0f - (float) Math.exp(-blockDurationSeconds / (excited ? .035f : .050f));
         excitationEnv += (targetExc - excitationEnv) * envCoeff;
         if (!excited && excitationEnv < 1.0e-3f) {
             excitationEnv = 0.0f;
@@ -92,12 +102,17 @@ public final class ElectromagneticSource {
         float fFund = profile.fundamentalFromMotorState
                 ? Math.max(0.5f, state.statorFreqHz)
                 : Math.max(0.5f, (state.mechanicalRpm / 60.0f) * profile.polePairs);
+        // On current cut, ring down at the last excited pitch instead of sweeping to zero.
+        if (excited) lastExcitedHz = fFund;
+        else if (lastExcitedHz > 0) fFund = lastExcitedHz;
         spectralFrame.fundamentalHz = fFund;
 
         // Compute load-dependent acoustic excitation
         float loadFactor = 1.0f;
         if (profile.loadDependentAmplitude) {
-            float loadMetric = Math.max(Math.abs(state.torqueNormalized), state.fluxNormalized * 0.65f);
+            float loadMetric = Math.abs(state.torqueNormalized) * 0.8f + state.fluxNormalized * 0.2f;
+            smoothedLoad += (loadMetric - smoothedLoad) * (1 - (float) Math.exp(-blockDurationSeconds / .045f));
+            loadMetric = smoothedLoad;
             loadMetric = FastMath.clamp(loadMetric, 0.0f, 1.0f);
             float shaped = (float) Math.pow(loadMetric, profile.loadExponent);
             loadFactor = FastMath.lerp(profile.loadAmplitudeMin, profile.loadAmplitudeMax, shaped);
@@ -105,6 +120,9 @@ public final class ElectromagneticSource {
         // Subtle regen braking timbral weight (negative slip slightly shifts stress distribution)
         float modeWeight = (state.tractionMode == TractionMode.REGEN_BRAKING) ? 0.94f : 1.0f;
         float globalGain = profile.masterGain * loadFactor * modeWeight * excitationEnv;
+        // Reduce continuous carrier fatigue at cruise, with a smooth handoff to rolling noise.
+        float speedRatio = Math.abs(state.speedMps) / 39f;
+        globalGain /= 1 + 0.38f * speedRatio * speedRatio;
 
         // Update modulation stage state machine with hysteresis
         List<ModulationStageProfile> stages = profile.modulationStages;
@@ -139,22 +157,25 @@ public final class ElectromagneticSource {
             for (int i = 0; i < harms.size(); i++) {
                 MotorAcousticProfile.HarmonicEntry h = harms.get(i);
                 float freq = fFund * h.order;
-                spectralFrame.addPartial(freq, h.amplitude * globalGain);
+                float orderGain = state.tractionMode == TractionMode.REGEN_BRAKING && h.order <= 2 ? 1.26f : 1;
+                spectralFrame.addPartial(i, freq, h.amplitude * globalGain * orderGain);
             }
         }
 
         // 2. PWM modulation sideband components (with smooth crossfade during stage transitions)
-        ditherPhase += blockDurationSeconds * 11.3f;
-        if (ditherPhase >= 1.0f) ditherPhase -= (int) ditherPhase;
+        // Independent, non-periodic carrier wandering on each motor.
+        float driftRate = 1 - (float) Math.exp(-blockDurationSeconds / .085f);
+        driftTarget += (driftNoise.nextWhite() - driftTarget) * driftRate;
+        carrierDrift += (driftTarget - carrierDrift) * driftRate;
 
         if (!stages.isEmpty() && currentStageIdx >= 0) {
             if (stageBlend < 0.999f && prevStageIdx >= 0 && prevStageIdx != currentStageIdx) {
                 float wPrev = (float) Math.cos(stageBlend * FastMath.PI * 0.5f);
                 float wCurr = (float) Math.sin(stageBlend * FastMath.PI * 0.5f);
-                appendStagePartials(stages.get(prevStageIdx), fFund, globalGain * wPrev);
-                appendStagePartials(stages.get(currentStageIdx), fFund, globalGain * wCurr);
+                appendStagePartials(stages.get(prevStageIdx), prevStageIdx, fFund, globalGain * wPrev);
+                appendStagePartials(stages.get(currentStageIdx), currentStageIdx, fFund, globalGain * wCurr);
             } else {
-                appendStagePartials(stages.get(currentStageIdx), fFund, globalGain);
+                appendStagePartials(stages.get(currentStageIdx), currentStageIdx, fFund, globalGain);
             }
         }
 
@@ -163,12 +184,15 @@ public final class ElectromagneticSource {
         return spectralFrame;
     }
 
-    private void appendStagePartials(ModulationStageProfile stage, float fFund, float gain) {
+    private void appendStagePartials(ModulationStageProfile stage, int stageIndex, float fFund, float gain) {
         if (gain < 1.0e-5f) return;
-        float stageG = gain * stage.stageGain;
+        // During launch several carrier sidebands fall inside one narrow auditory band.
+        // Ease that cluster in as the sidebands separate, keeping their pitch trajectories.
+        float separation = FastMath.clamp(fFund / 32, 0, 1);
+        float stageG = gain * stage.stageGain * (.68f + .32f * separation * (2 - separation));
         float carrier = stage.annotatedCarrierHz;
         if (stage.mode == ModulationMode.ASYNCHRONOUS && stage.carrierSpreadHz > 0.0f) {
-            carrier += stage.carrierSpreadHz * FastMath.sinTurns(ditherPhase);
+            carrier += stage.carrierSpreadHz * carrierDrift * 2.8f;
         }
         List<ModulationStageProfile.SidebandEntry> sbs = stage.sidebands;
         for (int i = 0; i < sbs.size(); i++) {
@@ -181,7 +205,10 @@ public final class ElectromagneticSource {
                 float effectiveOrder = sb.carrierMultiplier * stage.annotatedPulseRatio + sb.fundamentalMultiplier;
                 freq = Math.abs(effectiveOrder * fFund);
             }
-            spectralFrame.addPartial(freq, sb.amplitude * stageG);
+            // Interleaved banks retain the phase of the incoming stage after the old one fades.
+            int slot = SpectralFrame.MAX_PARTIALS * (1 + (stageIndex & 1)) + i;
+            float brightness = 1 / (1 + freq * freq / 5_760_000f);
+            spectralFrame.addPartial(slot, freq, sb.amplitude * stageG * brightness);
         }
     }
 
@@ -220,7 +247,7 @@ public final class ElectromagneticSource {
 
         oscBank.clearTargets();
         for (int i = 0; i < spectralFrame.count; i++) {
-            oscBank.setTarget(i, spectralFrame.freqs[i] * dopplerFactor, spectralFrame.amps[i], sampleRate);
+            oscBank.setTarget(spectralFrame.slots[i], spectralFrame.freqs[i] * dopplerFactor, spectralFrame.amps[i], sampleRate);
         }
         oscBank.renderAdd(outBuffer, frames, sampleRate);
 
@@ -229,9 +256,21 @@ public final class ElectromagneticSource {
             float centerHz = FastMath.clamp(800.0f + spectralFrame.fundamentalHz * 8.0f * dopplerFactor, 400.0f, 5500.0f);
             noiseBandpass.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, centerHz, 1.1f, 0.0f);
             float ng = spectralFrame.broadbandGain;
+            // Shallow, non-periodic amplitude fluctuations around the existing electrical
+            // orders. The same forcing excites the lower, wider stator band.
+            float stator = FastMath.clamp((355 + 3 * spectralFrame.fundamentalHz) * dopplerFactor, 250, 2500);
+            windingBand.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, stator, .95f, 0);
+            float follow = 1 - (float) Math.exp(-FastMath.TWO_PI * 54 / sampleRate);
+            float depth = Math.min(1, ng * 180);
             for (int i = 0; i < frames; i++) {
-                outBuffer[i] += noiseBandpass.processSample(noise.nextWhite()) * ng;
+                float excitation = noise.nextWhite();
+                windingMotion += follow * (excitation - windingMotion);
+                float ripple = FastMath.clamp(3.2f * windingMotion, -.26f, .26f);
+                float texture = 1.65f * noiseBandpass.processSample(excitation)
+                        + 2.4f * windingBand.processSample(noise.nextPink() + excitation);
+                outBuffer[i] = outBuffer[i] * (1 + depth * ripple) + texture * ng;
             }
+            windingBand.flushState();
             noiseBandpass.flushState();
         }
 

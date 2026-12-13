@@ -43,14 +43,14 @@ public final class VariableDelayLine {
     }
 
     public void writeBlock(float[] input, int frames) {
-        int wp = writePos;
-        int m = mask;
-        float[] buf = buffer;
-        for (int i = 0; i < frames; i++) {
-            buf[wp] = input[i];
-            wp = (wp + 1) & m;
-        }
-        writePos = wp;
+        // Only the last turn is observable if the input is longer than the ring.
+        if (frames <= 0) return;
+        int count = Math.min(frames, buffer.length);
+        int start = (writePos + frames - count) & mask;
+        int first = Math.min(count, buffer.length - start);
+        System.arraycopy(input, frames - count, buffer, start, first);
+        if (first < count) System.arraycopy(input, frames - count + first, buffer, 0, count - first);
+        writePos = (writePos + frames) & mask;
     }
 
     /**
@@ -105,7 +105,7 @@ public final class VariableDelayLine {
         float gr = startGainR;
         int m = mask;
         for (int i = 0; i < frames; i++) {
-            int head = (blockStartWriteIdx + i + 1) & m;
+            int head = (blockStartWriteIdx + i) & m;
             float s = readInterpolatedAt(head, d);
             outL[i] += s * gl;
             outR[i] += s * gr;
@@ -122,12 +122,24 @@ public final class VariableDelayLine {
     public void readTapBlockMono(int blockStartWriteIdx, int frames,
                                  float startDelaySamples, float endDelaySamples,
                                  float[] monoOut) {
+        // Direct hybrid and oscillator paths frequently request exactly two
+        // samples. With an integer tap the cubic reduces to the centre sample.
+        if (frames > 0 && frames <= buffer.length && startDelaySamples == endDelaySamples) {
+            float delay = FastMath.clamp(startDelaySamples, 2, maxDelaySamples);
+            if (delay == (int) delay) {
+                int start = (blockStartWriteIdx - (int) delay) & mask;
+                int first = Math.min(frames, buffer.length - start);
+                System.arraycopy(buffer, start, monoOut, 0, first);
+                if (first < frames) System.arraycopy(buffer, 0, monoOut, first, frames - first);
+                return;
+            }
+        }
         float invFrames = 1.0f / frames;
         float dd = (endDelaySamples - startDelaySamples) * invFrames;
         float d = startDelaySamples;
         int m = mask;
         for (int i = 0; i < frames; i++) {
-            int head = (blockStartWriteIdx + i + 1) & m;
+            int head = (blockStartWriteIdx + i) & m;
             monoOut[i] = readInterpolatedAt(head, d);
             d += dd;
         }

@@ -16,6 +16,10 @@ import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.awt.geom.Ellipse2D;
+import java.awt.geom.Line2D;
+import java.awt.geom.Rectangle2D;
+import java.awt.geom.RoundRectangle2D;
 
 /**
  * Interactive 2D top-down visualizer of the 16-car CRH consist, mixed bogies,
@@ -75,11 +79,11 @@ public final class TrackVisualizerPanel extends JPanel {
             VehicleAcousticGraph g = sim.getGraph();
             if (g == null) return;
             int n = g.getCarriages().size();
-            float carLen = 25.0f;
-            float trainCenterWorld = sim.trainHeadX - (n * carLen * 0.5f);
-            float clickedWorldX = trainCenterWorld + (mx - centerX) / pxPerMeter;
-            int idx = (int) Math.floor((sim.trainHeadX - clickedWorldX) / carLen);
-            if (idx >= 0 && idx < n) {
+            var topo = g.getSnapshot();
+            float fromHead = topo.trainLength * 0.5f - (mx - centerX) / pxPerMeter;
+            int idx = 0;
+            while (idx < n && fromHead > topo.centerFromHead[idx] + topo.carriageLengths[idx] * 0.5f) idx++;
+            if (fromHead >= 0 && idx < n) {
                 sim.listenerCarriageIndex = idx;
                 repaint();
             }
@@ -112,20 +116,21 @@ public final class TrackVisualizerPanel extends JPanel {
         VehicleAcousticGraph graph = sim.getGraph();
         if (graph == null) return;
         int n = graph.getCarriages().size();
-        float carLen = 25.0f;
+        VehicleAcousticGraph.TopologySnapshot topo = graph.getSnapshot();
         // In interior modes center camera on train; in exterior mode center camera on world X=0
         float cameraCenterX = (sim.listenerType == ListenerType.EXTERIOR)
                 ? 0.0f
-                : (sim.trainHeadX - n * carLen * 0.5f);
+                : (sim.trainHeadX - topo.trainLength * 0.5f);
 
-        int carW = Math.max(6, (int) (carLen * pxPerMeter) - 2);
         int carH = 18;
-        VehicleAcousticGraph.TopologySnapshot topo = graph.getSnapshot();
+        RoundRectangle2D.Float coach = new RoundRectangle2D.Float();
+        Rectangle2D.Float roof = new Rectangle2D.Float();
 
         for (int c = 0; c < n; c++) {
             VehicleAcousticGraph.CarriageNode cn = graph.getCarriages().get(c);
-            float worldX = sim.trainHeadX - (c + 0.5f) * cn.lengthMeters;
-            int sx = (int) (centerX + (worldX - cameraCenterX) * pxPerMeter) - carW / 2;
+            float carW = Math.max(6, cn.lengthMeters * pxPerMeter - 2);
+            float worldX = sim.trainHeadX - topo.centerFromHead[c];
+            float sx = centerX + (worldX - cameraCenterX) * pxPerMeter - carW * .5f;
             int sy = (int) trackY - carH / 2;
 
             boolean isTrailer = (c == 0 || c == n - 1);
@@ -151,22 +156,26 @@ public final class TrackVisualizerPanel extends JPanel {
             } else {
                 g2.setColor(new Color(55, 130, 200));
             }
-            g2.fillRoundRect(sx, sy, carW, carH, 4, 4);
+            coach.setRoundRect(sx, sy, carW, carH, 4, 4);
+            g2.fill(coach);
 
             if (isListenerCar) {
                 g2.setColor(new Color(95, 255, 165));
                 g2.setStroke(new BasicStroke(2.2f));
-                g2.drawRoundRect(sx - 1, sy - 1, carW + 2, carH + 2, 5, 5);
+                coach.setRoundRect(sx - 1, sy - 1, carW + 2, carH + 2, 5, 5);
+                g2.draw(coach);
                 g2.setStroke(new BasicStroke(1.0f));
             } else if (isAdjacentCar) {
                 g2.setColor(new Color(255, 220, 90));
-                g2.drawRoundRect(sx - 1, sy - 1, carW + 2, carH + 2, 5, 5);
+                coach.setRoundRect(sx - 1, sy - 1, carW + 2, carH + 2, 5, 5);
+                g2.draw(coach);
             }
 
             // Pantograph indicator dot
-            if (sim.roofPantographsEnabled && cn.hasRoofEquipment) {
+            if (sim.roofPantographsEnabled && cn.roofRaised) {
                 g2.setColor(new Color(255, 190, 60));
-                g2.fillRect(sx + carW / 2 - 2, sy - 4, 4, 3);
+                roof.setRect(sx + carW / 2 - 2, sy - 4, 4, 3);
+                g2.fill(roof);
             }
         }
 
@@ -177,19 +186,30 @@ public final class TrackVisualizerPanel extends JPanel {
             int lisSx = (int) (centerX + (sim.listenerExtX - cameraCenterX) * pxPerMeter);
             int lisSy = (int) (trackY + sim.listenerExtZ * pxPerMeter * 2.2f);
 
-            for (int s = 0; s < FiniteLineSource.MAX_SEGMENTS; s++) {
+            Line2D.Float ray = new Line2D.Float();
+            Ellipse2D.Float dot = new Ellipse2D.Float();
+            for (int s = 0; s < lod; s++) {
                 float wgt = fls.vizSegWeight[s];
                 if (wgt <= 1.0e-4f) continue;
-                int segSx = (int) (centerX + (fls.vizSegX[s] - cameraCenterX) * pxPerMeter);
-                int segSy = (int) trackY;
+                float segSx = centerX + (sim.trainHeadX + fls.vizOffsetFromNoseX[s] - cameraCenterX) * pxPerMeter;
+                int segSy = (int) trackY + switch (fls.vizSegKind[s]) {
+                    case CAVITY -> 14;
+                    case BODY -> -15;
+                    case GAP -> -24;
+                    case ROOF -> -35;
+                    case NOSE, WAKE -> 0;
+                };
                 float dop = fls.vizSegDoppler[s];
                 Color dopColor = dop >= 1.0f
                         ? new Color(70, 215, 255, 190)   // Approaching -> blue/cyan pitch up
                         : new Color(255, 110, 95, 190);  // Receding -> coral/red pitch down
-                g2.setColor(new Color(dopColor.getRed(), dopColor.getGreen(), dopColor.getBlue(), 65));
-                g2.drawLine(segSx, segSy, lisSx, lisSy);
+                g2.setColor(new Color(dopColor.getRed(), dopColor.getGreen(), dopColor.getBlue(), Math.min(100, 10 + Math.round(wgt * 180))));
+                ray.setLine(segSx, segSy, lisSx, lisSy);
+                g2.draw(ray);
                 g2.setColor(dopColor);
-                g2.fillOval(segSx - 4, segSy - 4, 8, 8);
+                int radius = Math.min(5, 2 + Math.round(wgt * 8));
+                dot.setFrame(segSx - radius, segSy - radius, radius * 2, radius * 2);
+                g2.fill(dot);
             }
 
             // Listener icon
@@ -206,9 +226,9 @@ public final class TrackVisualizerPanel extends JPanel {
         g2.setFont(PrismriverStudioApp.uiFont(Font.PLAIN, 12));
         g2.setColor(new Color(205, 220, 240));
         String title = switch (sim.listenerType) {
-            case PASSENGER_CABIN -> String.format("轨道俯视图 [客室 %d号车] — 点击车厢切换位置 | 绿框=本车厢，黄框=相邻车厢 (O(1) 局部 VVVF)", sim.listenerCarriageIndex);
-            case DRIVER_CAB -> "轨道俯视图 [驾驶室 0号车] — 独立驾驶室声学滤波与车头气动噪声平衡";
-            case EXTERIOR -> String.format("轨道俯视图 [车外] — 拖动绿点移动听音者 | LOD=%d 段 | 青=接近(+Hz)，红=远离(-Hz)",
+            case PASSENGER_CABIN -> String.format("轨道俯视图 [客室 %d号车] — 点击车厢切换位置 | 绿框=本车厢，黄框=相邻车厢 (O(1) 局部 VVVF)", sim.listenerCarriageIndex + 1);
+            case DRIVER_CAB -> "轨道俯视图 [驾驶室 1号车] — 独立驾驶室声学滤波与车头气动噪声平衡";
+            case EXTERIOR -> String.format("轨道俯视图 [车外] — 拖动绿点移动听音者 | 声源 %d 处 | 青=接近(+Hz)，红=远离(-Hz)",
                     engine.getExteriorLineSource().getActiveLodSegments());
         };
         g2.drawString(title, 12, 16);
@@ -217,6 +237,6 @@ public final class TrackVisualizerPanel extends JPanel {
         g2.setColor(new Color(140, 170, 200));
         g2.drawString(String.format("车速 = %.1f km/h (%.1f m/s，马赫 %.3f)%s   >>>",
                 sim.speedKmh, sim.speedKmh / 3.6f, (sim.speedKmh / 3.6f) / 343.0f,
-                sim.decoupledAtMid ? "  [4-5号车已解编]" : ""), 12, h - 6);
+                sim.decoupledAtMid ? "  [5-6号车已解编]" : ""), 12, h - 6);
     }
 }

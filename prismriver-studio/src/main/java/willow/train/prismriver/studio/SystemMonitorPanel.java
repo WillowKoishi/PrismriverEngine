@@ -6,6 +6,7 @@ import willow.train.prismriver.runtime.RenderStats;
 import willow.train.prismriver.runtime.TrainMeetingCoupler;
 
 import javax.swing.JPanel;
+import javax.swing.SwingWorker;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Dimension;
@@ -77,7 +78,10 @@ public final class SystemMonitorPanel extends JPanel {
     private long gcCount = 0;
     private long gcTimeMs = 0;
     private long underruns = 0;
-    private long lastSampleNanos = 0L;
+    private long lastSampleNanos, lastCpuNanos, lastCpuWallNanos;
+    private boolean osReadPending;
+
+    private record SystemLoad(long wallNanos, long cpuNanos, double systemLoad, long total, long free) {}
 
     public SystemMonitorPanel(PrismriverEngine engine) {
         this(engine, null);
@@ -90,13 +94,10 @@ public final class SystemMonitorPanel extends JPanel {
         setMinimumSize(new Dimension(320, 172));
         setBackground(BG_PANEL);
         setOpaque(true);
-        sampleNow();
+        tickUpdate();
     }
 
-    /**
-     * Called on the UI timer (~60 Hz); throttles actual JMX polling to ~4 Hz (every 250 ms)
-     * to keep monitor overhead negligible.
-     */
+    /** The EDT updates the meters at 4 Hz without waiting for the OS counters. */
     public void tickUpdate() {
         long now = System.nanoTime();
         if (now - lastSampleNanos >= 250_000_000L) {
@@ -106,22 +107,47 @@ public final class SystemMonitorPanel extends JPanel {
         }
     }
 
-    private void sampleNow() {
-        // 1. CPU & Physical RAM via com.sun.management.OperatingSystemMXBean
-        if (osBean instanceof com.sun.management.OperatingSystemMXBean sunOs) {
-            double pLoad = sunOs.getProcessCpuLoad();
-            double sLoad = sunOs.getCpuLoad();
-            if (pLoad >= 0.0) procCpuPct = FastMath.clamp((float) (pLoad * 100.0), 0.0f, 100.0f);
-            if (sLoad >= 0.0) sysCpuPct = FastMath.clamp((float) (sLoad * 100.0), 0.0f, 100.0f);
-
-            long totalRam = sunOs.getTotalMemorySize();
-            long freeRam = sunOs.getFreeMemorySize();
-            if (totalRam > 0) {
-                sysRamTotalGb = totalRam / (1024.0f * 1024.0f * 1024.0f);
-                sysRamUsedGb = Math.max(0L, totalRam - freeRam) / (1024.0f * 1024.0f * 1024.0f);
-                sysRamPct = FastMath.clamp((sysRamUsedGb / sysRamTotalGb) * 100.0f, 0.0f, 100.0f);
+    // On Windows the process load counter can stall for hundreds of ms.
+    // Keep one outstanding read and compute process utilization from CPU time.
+    private void requestSystemLoad() {
+        if (osReadPending || !(osBean instanceof com.sun.management.OperatingSystemMXBean os)) return;
+        osReadPending = true;
+        new SwingWorker<SystemLoad, Void>() {
+            @Override protected SystemLoad doInBackground() {
+                return new SystemLoad(System.nanoTime(), os.getProcessCpuTime(), os.getCpuLoad(),
+                        os.getTotalMemorySize(), os.getFreeMemorySize());
             }
+
+            @Override protected void done() {
+                osReadPending = false;
+                try {
+                    applySystemLoad(get());
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } catch (java.util.concurrent.ExecutionException unavailable) {
+                    // Keep the last successful values when the platform has no counters.
+                }
+            }
+        }.execute();
+    }
+
+    private void applySystemLoad(SystemLoad sample) {
+        long wall = sample.wallNanos - lastCpuWallNanos;
+        if (lastCpuWallNanos != 0 && wall > 0 && sample.cpuNanos >= lastCpuNanos && lastCpuNanos >= 0) {
+            procCpuPct = FastMath.clamp(100f * (sample.cpuNanos - lastCpuNanos) / wall / cpuCores, 0, 100);
         }
+        lastCpuWallNanos = sample.wallNanos;
+        lastCpuNanos = sample.cpuNanos;
+        if (sample.systemLoad >= 0) sysCpuPct = FastMath.clamp((float) sample.systemLoad * 100, 0, 100);
+        if (sample.total > 0 && sample.free >= 0) {
+            sysRamTotalGb = sample.total / (1024.0f * 1024 * 1024);
+            sysRamUsedGb = Math.max(0L, sample.total - sample.free) / (1024.0f * 1024 * 1024);
+            sysRamPct = FastMath.clamp(100 * sysRamUsedGb / sysRamTotalGb, 0, 100);
+        }
+    }
+
+    private void sampleNow() {
+        requestSystemLoad();
 
         // 2. JVM Heap & Non-Heap Memory
         MemoryUsage heap = memBean.getHeapMemoryUsage();

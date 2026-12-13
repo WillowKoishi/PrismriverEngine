@@ -106,7 +106,8 @@ public final class PrismriverEngine implements AudioBlockRenderer {
     private volatile float directArcIntensity = 1.0f;
     private final AtomicInteger directTunnelPortalSeq = new AtomicInteger(0);
     private volatile boolean directTunnelEntering = true;
-    private volatile float directTunnelSpeedMps = 0.0f;
+    private volatile float directTunnelSpeedMps;
+    private int lastDirectTunnelSeq;
     private final AcousticEventState mergedEvents = new AcousticEventState();
 
     // Bus mixer controls (immutable JMM-safe snapshot for audio thread; serialized writes via busControlLock)
@@ -119,6 +120,8 @@ public final class PrismriverEngine implements AudioBlockRenderer {
 
     // Cabin tunnel ear-pressure temporary high-frequency damping filters (continuous state)
     private final BiquadFilter earPressureLpL = new BiquadFilter();
+    private final BiquadFilter subsonicL = new BiquadFilter();
+    private final BiquadFilter subsonicR = new BiquadFilter();
     private final BiquadFilter earPressureLpR = new BiquadFilter();
 
     // TUNED stereo EQ cascade (continuous state)
@@ -133,6 +136,10 @@ public final class PrismriverEngine implements AudioBlockRenderer {
     private final BiquadFilter userHighEqL = new BiquadFilter();
     private final BiquadFilter userHighEqR = new BiquadFilter();
     private final StereoReverb stereoReverb;
+    private final ListeningSpace listeningSpace;
+    private final PortalTransit portalTransit = new PortalTransit();
+    private float pressureDamping;
+    private long spaceEpoch;
 
     // Pre-allocated stereo render buffers
     private final float[] mixL;
@@ -176,14 +183,17 @@ public final class PrismriverEngine implements AudioBlockRenderer {
         this.driverCabTransfer = new DriverCabTransfer(config.maxCarriages, config.blockSamples, instanceSeed);
         this.exteriorLineSource = new FiniteLineSource(
                 config.sampleRate, config.blockSamples, config.maxDelayDistanceMeters,
-                config.speedOfSoundMps, instanceSeed);
+                config.speedOfSoundMps, config.maxCarriages, config.maxBogies, instanceSeed);
         this.ambientSource = new AmbientSource(21001L ^ seedMix);
         this.transientEvents = new TransientEventSource(22003L ^ seedMix);
         this.impactEvents = new AcousticEventQueue(eventQueueCapacity);
         this.impactSource = new WheelRailImpactSource(config.sampleRate, config.speedOfSoundMps, impactVoiceCount, config.maxCarriages, 23003L ^ seedMix);
-        this.brakeSources = new BrakeSourceRouter(config.sampleRate, config.maxCarriages, 24001L ^ seedMix);
+        this.brakeSources = new BrakeSourceRouter(config.sampleRate, config.maxCarriages, 24001L ^ seedMix, config.speedOfSoundMps);
         this.safetyLimiter = new SoftLimiter(preset != null ? preset.tuning.limiterThreshold : 0.92f);
         this.stereoReverb = new StereoReverb(config.sampleRate);
+        this.listeningSpace = new ListeningSpace(config.sampleRate);
+        subsonicL.configure(BiquadFilter.FilterType.HIGHPASS, config.sampleRate, 18, 0.707f, 0);
+        subsonicR.configure(BiquadFilter.FilterType.HIGHPASS, config.sampleRate, 18, 0.707f, 0);
 
         this.mixL = new float[config.blockSamples];
         this.mixR = new float[config.blockSamples];
@@ -251,6 +261,7 @@ public final class PrismriverEngine implements AudioBlockRenderer {
     /** Clears internal reverb delay buffers (useful when teleporting/switching scenes in tests). */
     public void resetReverb() {
         this.stereoReverb.reset();
+        this.listeningSpace.reset();
     }
 
     public void setBusMuted(SourceBus bus, boolean muted) {
@@ -335,7 +346,7 @@ public final class PrismriverEngine implements AudioBlockRenderer {
      */
     public void triggerTunnelPortal(boolean entering, float speedMps) {
         this.directTunnelEntering = entering;
-        this.directTunnelSpeedMps = Math.max(0.0f, speedMps);
+        this.directTunnelSpeedMps = Math.abs(speedMps);
         this.directTunnelPortalSeq.incrementAndGet();
     }
 
@@ -466,7 +477,10 @@ public final class PrismriverEngine implements AudioBlockRenderer {
         VehiclePreset preset = this.activePreset;
         VehicleAcousticGraph.TopologySnapshot topo = this.activeTopology;
 
-        if (snap != null && snap.valid && preset != null && topo != null) {
+        if (snap != null && snap.valid && preset != null && topo != null
+                && snap.carriageCount == topo.carriageCount && snap.bogieCount == topo.bogieCount
+                && snap.carriageCount > 0 && snap.carriageCount <= config.maxCarriages
+                && snap.bogieCount >= 0 && snap.bogieCount <= config.maxBogies) {
             float blockDurSec = n / (float) config.sampleRate;
             if (snap.timestampNanos != 0L) {
                 if (snap.timestampNanos != lastSnapshotTimestampNanos) {
@@ -487,13 +501,12 @@ public final class PrismriverEngine implements AudioBlockRenderer {
             mergedEvents.switchImpactIntensity = Math.max(snap.events.switchImpactIntensity, directSwitchIntensity);
             mergedEvents.pantographArcSeq = snap.events.pantographArcSeq + directArcSeq.get();
             mergedEvents.pantographArcIntensity = Math.max(snap.events.pantographArcIntensity, directArcIntensity);
-            mergedEvents.tunnelPortalSeq = snap.events.tunnelPortalSeq + directTunnelPortalSeq.get();
-            boolean useDirectTunnel = (directTunnelPortalSeq.get() > 0 && snap.events.tunnelPortalSeq == 0);
-            mergedEvents.tunnelPortalEntering = useDirectTunnel
-                    ? directTunnelEntering : snap.events.tunnelPortalEntering;
-            mergedEvents.tunnelPortalSpeedMps = useDirectTunnel
-                    ? (directTunnelSpeedMps > 0.0f ? directTunnelSpeedMps : snap.trainSpeedMps)
-                    : (snap.events.tunnelPortalSpeedMps > 0.0f ? snap.events.tunnelPortalSpeedMps : snap.trainSpeedMps);
+            int directSeq = directTunnelPortalSeq.get();
+            boolean directPortal = directSeq != lastDirectTunnelSeq;
+            lastDirectTunnelSeq = directSeq;
+            mergedEvents.tunnelPortalSeq = snap.events.tunnelPortalSeq + directSeq;
+            mergedEvents.tunnelPortalEntering = directPortal ? directTunnelEntering : snap.events.tunnelPortalEntering;
+            mergedEvents.tunnelPortalSpeedMps = directPortal ? directTunnelSpeedMps : snap.events.tunnelPortalSpeedMps;
 
             // Temporarily mirror merged continuous switches into snap.events for routers
             float origFlange = snap.events.curveFlangeIntensity;
@@ -509,9 +522,14 @@ public final class PrismriverEngine implements AudioBlockRenderer {
             }
 
             ListenerType lisType = snap.listener.type;
-            EnvironmentType envType = snap.listener.environmentType != null
+            EnvironmentType reported = snap.listener.environmentType != null
                     ? snap.listener.environmentType : EnvironmentType.VIADUCT;
-            if (lastListenerType != lisType) {
+            EnvironmentType envType = portalTransit.local(snap, topo, reported, blockDurSec);
+            if (lastListenerType != lisType || spaceEpoch != snap.sessionEpoch) {
+                transientEvents.resetPortals();
+                spaceEpoch = snap.sessionEpoch;
+                listeningSpace.reset();
+                pressureDamping = 0;
                 lastListenerType = lisType;
                 listenerSwitchFade = 0.0f;
                 if (lisType == ListenerType.EXTERIOR) {
@@ -530,7 +548,7 @@ public final class PrismriverEngine implements AudioBlockRenderer {
                     cabinTransfer.renderBlock(preset, topo, snap,
                             config.cabinMaxHops, config.cabinMaxDistanceMeters,
                             effectiveBusGains, effectiveMuted,
-                            mixL, mixR, blockBusPeaks, n, config.sampleRate);
+                            mixL, mixR, blockBusPeaks, n, config.sampleRate, envType == EnvironmentType.TUNNEL);
                     stats.activeModulationStage = cabinTransfer.getLastActiveStageId();
                     stats.resolvedCabinCarriages = cabinTransfer.getLastResolvedCarriages();
                     stats.activeLodSegments = 0;
@@ -570,6 +588,7 @@ public final class PrismriverEngine implements AudioBlockRenderer {
                     ? (exteriorLineSource.getActiveLodSegments() > 0 ? exteriorLineSource.vizNearestDistanceMeters : Float.POSITIVE_INFINITY)
                     : 0.0f;
 
+            float proximity = lisType == ListenerType.EXTERIOR ? exteriorLineSource.getProximity() : 1.0f;
             ambientSource.renderStereoAdd(preset.ambient, envType, lisType,
                     snap.listener.ambientWindSpeedMps(), snap.trainSpeedMps, extDist,
                     sharedEnvironmentBedEnabled,
@@ -613,18 +632,20 @@ public final class PrismriverEngine implements AudioBlockRenderer {
                     mixL, mixR, blockBusPeaks, brakeBus, n);
 
             // Discrete/stateful events: compressor, pantograph arc, tunnel pressure and ear pressure
-            transientEvents.processBlockAdd(mergedEvents, envType, lisType,
-                    defaultMech, preset.ambient, snap.trainSpeedMps, pantoPresent,
-                    mechBusGain, ambBusGain, mixL, mixR, blockBusPeaks,
+            // Pressure starts at the nose. Reflection and airflow changes follow the occupied car.
+            transientEvents.processBlockAdd(mergedEvents, reported, lisType,
+                    defaultMech, preset.ambient, snap.simulationPaused ? 0 : snap.trainSpeedMps, pantoPresent,
+                    mechBusGain * proximity, ambBusGain * proximity, mixL, mixR, blockBusPeaks,
                     SourceBus.MOTOR_MECHANICAL.ordinal(), SourceBus.AMBIENT.ordinal(),
-                    n, config.sampleRate);
+                    n, config.sampleRate, topo.trainLength);
 
             // Apply subtle cabin ear-pressure high-frequency damping when entering/exiting tunnel
             float earP = transientEvents.getEarPressureAmount();
             stats.earPressureAmount = earP;
-            if (lisType != ListenerType.EXTERIOR && earP > 0.01f) {
+            pressureDamping += (earP - pressureDamping) * (1 - (float) Math.exp(-blockDurSec / .065f));
+            if (lisType != ListenerType.EXTERIOR && pressureDamping > 0.01f) {
                 // Smoothly dips ear clarity down to ~1.4 kHz at peak pressure and pops back open
-                float earCutoff = FastMath.lerp(18000.0f, 1350.0f, earP);
+                float earCutoff = 18000 / (1 + pressureDamping * 7.5f);
                 earPressureLpL.configure(BiquadFilter.FilterType.LOWPASS, config.sampleRate, earCutoff, 0.72f, 0.0f);
                 earPressureLpR.configure(BiquadFilter.FilterType.LOWPASS, config.sampleRate, earCutoff, 0.72f, 0.0f);
                 earPressureLpL.processBlockInPlace(mixL, n);
@@ -669,14 +690,19 @@ public final class PrismriverEngine implements AudioBlockRenderer {
                 }
             }
 
+            subsonicL.processBlockInPlace(mixL, n);
+            subsonicR.processBlockInPlace(mixR, n);
+
+            listeningSpace.process(mixL, mixR, n, lisType, envType,
+                    this.outputMode == OutputMode.TUNED, tp.reverbEnabled);
             // Apply stereo reverb: cabin uses user's tuned coach reverb; exterior adapts to open-air / platform canopy / tunnel
             if (lisType == ListenerType.EXTERIOR) {
                 float extWet, extRoom, extDamp;
                 switch (envType) {
-                    case STATION_PLATFORM -> { extWet = 0.28f; extRoom = 0.56f; extDamp = 0.45f; }
+                    case STATION_PLATFORM -> { extWet = 0.14f; extRoom = 0.56f; extDamp = 0.45f; }
                     case NOISE_BARRIER -> { extWet = 0.16f; extRoom = 0.38f; extDamp = 0.55f; }
-                    case TUNNEL -> { extWet = 0.46f; extRoom = 0.84f; extDamp = 0.32f; }
-                    default -> { extWet = 0.08f; extRoom = 0.32f; extDamp = 0.65f; }
+                    case TUNNEL -> { extWet = 0.26f; extRoom = 0.84f; extDamp = 0.32f; }
+                    default -> { extWet = 0.025f; extRoom = 0.32f; extDamp = 0.65f; }
                 }
                 stereoReverb.processStereoInPlace(mixL, mixR, n, tp.reverbEnabled, extWet, extRoom, extDamp, 0.88f);
             } else {

@@ -74,6 +74,7 @@ public final class TrainMeetingSimulator {
         this.oncomingEngine = oncomingEngine;
         this.oncomingGraph = initialOncomingGraph;
         this.coupler = coupler;
+        this.oncomingCarCount = initialOncomingGraph.getSnapshot().carriageCount;
     }
 
     public boolean isActive() {
@@ -123,22 +124,13 @@ public final class TrainMeetingSimulator {
         }
     }
 
+    VehicleAcousticGraph.TopologySnapshot topology() { return oncomingGraph.getSnapshot(); }
+
     public void rebuildOncomingFormation() {
         VehiclePreset preset = oncomingEngine.getPreset();
         if (preset == null) preset = coupler.getHostEngine().getPreset();
         if (preset == null) return;
-        String bodyId = preset.defaultCarbodyProfileRef != null
-                ? preset.defaultCarbodyProfileRef
-                : preset.carbodies.keySet().iterator().next();
-        String powId = preset.defaultPoweredBogieProfileRef != null
-                ? preset.defaultPoweredBogieProfileRef
-                : preset.bogies.keySet().iterator().next();
-        String trlId = preset.defaultTrailerBogieProfileRef != null
-                ? preset.defaultTrailerBogieProfileRef
-                : powId;
-
-        VehicleAcousticGraph g = VehicleAcousticGraph.buildLinearFormation(
-                oncomingCarCount, bodyId, 25.0f, powId, trlId, true);
+        VehicleAcousticGraph g = VehicleAcousticGraph.buildFormation(preset, oncomingCarCount);
         this.oncomingGraph = g;
         oncomingEngine.updateTopology(g);
     }
@@ -156,7 +148,7 @@ public final class TrainMeetingSimulator {
     }
 
     public float getOncomingLengthMeters() {
-        return oncomingCarCount * 25.0f;
+        return topology().trainLength;
     }
 
     /**
@@ -186,23 +178,21 @@ public final class TrainMeetingSimulator {
         float vRelMps = hostSpeedMps + oncSpeedMps;
         float carLen = 25.0f;
         int carCount = oncomingGraph.getCarriages().size();
-        float oncLen = carCount * carLen;
+        float oncLen = topology().trainLength;
 
         // Integrate relative longitudinal position (oncoming nose approaching from +X toward 0, then receding to -X)
-        if (waitTimerSec > 0.0f) {
-            waitTimerSec -= dtSec;
-            if (waitTimerSec <= 0.0f) {
-                triggerPassSoon(1.7f);
-            }
-        } else {
-            oncomingHeadRelX -= vRelMps * dtSec;
-            float tailRelX = oncomingHeadRelX + oncLen;
-            if (tailRelX < -240.0f) {
-                if (autoLoop && vRelMps > 1.0f) {
-                    waitTimerSec = 1.6f; // brief realistic breather before next oncoming train appears
-                } else {
-                    oncomingHeadRelX = -240.0f - oncLen;
-                }
+        // Do not freeze a still-audible tail at a fixed distance. Let the last
+        // wavefront clear the receiver before recycling a consist.
+        float soundSpeed = oncomingEngine.getConfig().speedOfSoundMps;
+        float horizon = Math.min(preset.exterior.cullDistMeters, oncomingEngine.getConfig().maxDelayDistanceMeters);
+        float clear = horizon * (1 + oncSpeedMps / soundSpeed) + 120;
+        oncomingHeadRelX -= vRelMps * dtSec;
+        if (oncomingHeadRelX + oncLen < -clear) {
+            oncomingHeadRelX = -clear - oncLen;
+            if (autoLoop && vRelMps > 1) {
+                if (waitTimerSec <= 0) waitTimerSec = 1.6f;
+                waitTimerSec -= dtSec;
+                if (waitTimerSec <= 0) triggerPassSoon(1.7f);
             }
         }
 
@@ -236,9 +226,9 @@ public final class TrainMeetingSimulator {
             cs.carriageId = cn.carriageId;
             cs.carbodyProfileId = cn.carbodyProfileId;
             cs.lengthMeters = cn.lengthMeters;
-            cs.roofEquipmentActive = cn.hasRoofEquipment;
+            cs.roofEquipmentActive = cn.roofRaised;
             // Oncoming train faces -X, so car 0 (nose) is at oncHeadX + 0.5*L, trailing cars extend +X
-            cs.x = oncHeadX + (c + 0.5f) * cn.lengthMeters;
+            cs.x = oncHeadX + topology().centerFromHead[c];
             cs.y = 1.5f;
             cs.z = oncZ;
             cs.vx = -oncSpeedMps;
@@ -274,7 +264,7 @@ public final class TrainMeetingSimulator {
             WheelRailAcousticProfile wp = bp != null ? preset.getWheelRail(bp.wheelRailProfileRef) : null;
 
             float wheelD = wp != null ? wp.wheelDiameterMeters : 0.86f;
-            float gearRatio = gp != null ? gp.gearRatio : 3.0345f;
+            float gearRatio = gp != null ? gp.gearRatio : 69f / 29;
             int polePairs = mp != null ? mp.polePairs : 2;
             float nomSlip = mp != null ? mp.nominalSlipHz : 1.6f;
 

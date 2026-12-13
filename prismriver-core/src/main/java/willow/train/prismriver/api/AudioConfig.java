@@ -35,7 +35,7 @@ public final class AudioConfig {
                 256,
                 2,
                 343.0f,
-                240.0f,
+                400.0f,
                 160,
                 320,
                 1,

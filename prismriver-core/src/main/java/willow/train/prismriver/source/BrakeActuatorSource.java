@@ -9,6 +9,7 @@ import willow.train.prismriver.profile.BrakeAcousticProfile;
 public final class BrakeActuatorSource {
     private final NoiseGenerator noise;
     private final BiquadFilter filter = new BiquadFilter();
+    private final BiquadFilter airBody = new BiquadFilter();
     private final float alpha;
     private final int pressureHoldSamples;
     private float envelope, target, previousPressure, pressureTarget;
@@ -18,9 +19,10 @@ public final class BrakeActuatorSource {
     public BrakeActuatorSource(int sampleRate, long seed) {
         pressureHoldSamples = Math.max(1, sampleRate / 20);
         noise = new NoiseGenerator(seed); alpha = 1 - (float) Math.exp(-1.0 / (sampleRate * .025));
-        filter.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, 2200, .8f, 0);
+        airBody.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, 580, .75f, 0);
+        filter.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, 2950, .88f, 0);
     }
-    public void reset(long seed) { noise.reset(seed); filter.resetState(); envelope = target = 0; pressureKnown = false; pressureTime = Long.MIN_VALUE; pressureRemaining = 0; pressureTarget = 0; }
+    public void reset(long seed) { noise.reset(seed); filter.resetState(); airBody.resetState(); envelope = target = 0; pressureKnown = false; pressureTime = Long.MIN_VALUE; pressureRemaining = 0; pressureTarget = 0; }
     public void prepare(BrakeActuatorRuntimeState state, BrakeAcousticProfile p, long timestamp) {
         target = 0;
         if (state == null || !state.valid || p == null || p.actuator != BrakeAcousticProfile.Actuator.PNEUMATIC) return;
@@ -46,9 +48,11 @@ public final class BrakeActuatorSource {
     }
     public float process() {
         if (pressureRemaining > 0 && --pressureRemaining == 0) { target = 0; pressureTarget = 0; }
-        envelope += (target - envelope) * alpha;
+        envelope += (target - envelope) * alpha * (target > envelope ? 1.6f : .42f);
         if (envelope < 1.0e-7f && target == 0) { envelope = 0; return 0; }
-        return filter.processSample(noise.nextWhite()) * envelope;
+        float air = noise.nextWhite();
+        float hiss = filter.processSample(air) * (.36f + 2.4f * Math.min(.15f, envelope));
+        return (airBody.processSample(noise.nextPink() + air) * .84f + hiss) * envelope;
     }
     public boolean active() { return envelope > 1.0e-6f || target > 0; }
 }

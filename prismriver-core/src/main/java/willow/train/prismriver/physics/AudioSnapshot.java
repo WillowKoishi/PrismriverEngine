@@ -17,6 +17,8 @@ public final class AudioSnapshot {
     /** Increment on world change, relocation or simulation clock reset. */
     public long sessionEpoch;
     public boolean simulationPaused;
+    /** Opt in when the environment is reported at the nose instead of the listener. */
+    public boolean environmentAtTrainHead;
     public long topologyVersion;
     public long timestampNanos;
     public float trainSpeedMps;

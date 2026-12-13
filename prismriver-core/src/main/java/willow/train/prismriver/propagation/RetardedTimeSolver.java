@@ -17,6 +17,7 @@ public final class RetardedTimeSolver {
         public float radialVelocityMps; // positive when moving AWAY from listener
         public float dopplerFactor;     // >1 approaching, <1 receding
         public float distanceGain;
+        public float lateral; // signed projection on the listener’s right axis
         public float panGainL;
         public float panGainR;
         public float airAbsorptionCutoffHz;
@@ -120,6 +121,7 @@ public final class RetardedTimeSolver {
         out.radialVelocityMps = vRadial;
         out.dopplerFactor = doppler;
         out.distanceGain = distGain;
+        out.lateral = pan;
         out.panGainL = (float) Math.cos(angle);
         out.panGainR = (float) Math.sin(angle);
         out.airAbsorptionCutoffHz = airCutoff;

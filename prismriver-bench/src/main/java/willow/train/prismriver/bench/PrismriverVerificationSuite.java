@@ -1,14 +1,21 @@
 package willow.train.prismriver.bench;
 
 import willow.train.prismriver.api.AudioConfig;
+import willow.train.prismriver.api.EnvironmentType;
+import willow.train.prismriver.api.SourceBus;
+import willow.train.prismriver.source.AerodynamicSource.Region;
 import willow.train.prismriver.api.DopplerMode;
 import willow.train.prismriver.api.ListenerType;
 import willow.train.prismriver.api.OutputMode;
 import willow.train.prismriver.api.TractionMode;
+import willow.train.prismriver.dsp.BiquadFilter;
+import willow.train.prismriver.dsp.VariableDelayLine;
 import willow.train.prismriver.graph.VehicleAcousticGraph;
 import willow.train.prismriver.openal.OpenAlBindings;
 import willow.train.prismriver.openal.OpenAlStreamingOutput;
 import willow.train.prismriver.physics.AudioSnapshot;
+import willow.train.prismriver.physics.MotorState;
+import willow.train.prismriver.source.ElectromagneticSource;
 import willow.train.prismriver.physics.BogieRuntimeState;
 import willow.train.prismriver.physics.CarriageRuntimeState;
 import willow.train.prismriver.profile.ProfileLoader;
@@ -44,6 +51,19 @@ public final class PrismriverVerificationSuite {
         VehiclePreset preset = ProfileLoader.loadBuiltin("crh380al_6041l");
 
         testJsonRoundTrip(preset);
+        test380Formation("crh380a", 8, 1);
+        test380Formation("crh380al", 16, 2);
+        testImageAndBarrier();
+        testDistributedRails();
+        testPwmOutput();
+        testUnderframeTransfer();
+        testIntegerDelayTaps();
+        testTunnelTransit("crh380a");
+        testTunnelTransit("crh380al");
+        testShortTunnel("crh380a");
+        testShortTunnel("crh380al");
+        testApproachEars();
+        testBlowerTexture();
         testFourStagePwmAndContinuousSweep(preset);
         testZeroSpeedHoldAndCoastingAndRegen(preset);
         testMixedBogieAndWheelSlipClustering(preset);
@@ -76,6 +96,382 @@ public final class PrismriverVerificationSuite {
         System.out.println("[PASS] " + msg);
     }
 
+    private static void test380Formation(String id, int cars, int roofs) throws Exception {
+        VehiclePreset original = ProfileLoader.loadBuiltin(id);
+        original.exterior.groundReflectionGain = 0.37f;
+        VehiclePreset p = ProfileLoader.fromJson(ProfileLoader.toJson(original));
+        VehicleAcousticGraph g = VehicleAcousticGraph.buildFormation(p);
+        var topo = g.getSnapshot();
+        assertTrue(topo.carriageCount == cars && topo.trainLength == 25 * cars + 3
+                        && g.getDriveGroups().size() == (cars - 2) / 2
+                        && topo.totalPoweredBogies == (cars - 2) * 2 && p.defaultMotorCount == (cars - 2) * 4
+                        && Math.abs(p.exterior.groundReflectionGain - 0.37f) < 1e-5,
+                id + " formation, motor count, length and ground coefficient survive JSON round-trip");
+        assertTrue(g.getBogies().get(0).localOffsetMeters - g.getBogies().get(1).localOffsetMeters == 17.5f
+                        && topo.centerFromHead[1] == 39 && !topo.bogiePowered[0] && !topo.bogiePowered[2 * cars - 1]
+                        && Arrays.equals(p.pantographCars, cars == 8 ? new int[]{4, 6} : new int[]{5, 13}),
+                id + " end cars, bogie spacing and pantograph mounts");
+        PrismriverEngine engine = new PrismriverEngine(AudioConfig.defaults(), p, g);
+        float[] samples = new float[512];
+        float front = topo.trainLength * 0.5f;
+        publishTrainState(engine, p, g, 350 / 3.6f, TractionMode.TRACTION, 0.55f,
+                ListenerType.EXTERIOR, 0, 0, 25, front, false);
+        engine.renderBlock(samples, 256);
+        FiniteLineSource line = engine.getExteriorLineSource();
+        int[] counts = new int[Region.values().length];
+        boolean positions = true;
+        for (int i = 0; i < line.getActiveLodSegments(); i++) {
+            Region region = line.vizSegKind[i];
+            if (region == Region.CAVITY) {
+                var b = g.getBogies().get(counts[region.ordinal()]);
+                float expected = front - topo.centerFromHead[b.carriageIndex] + b.localOffsetMeters;
+                positions &= Math.abs(line.vizSegX[i] - expected) < 1e-4;
+            } else if (region == Region.ROOF) {
+                int car = p.raisedPantographCars[counts[region.ordinal()]] - 1;
+                positions &= line.vizSegX[i] == front - topo.centerFromHead[car];
+            }
+            counts[region.ordinal()]++;
+        }
+        int expected = 4 * cars + 1 + roofs;
+        assertTrue(positions && counts[Region.CAVITY.ordinal()] == 2 * cars && counts[Region.BODY.ordinal()] == cars
+                        && counts[Region.ROOF.ordinal()] == roofs && counts[Region.GAP.ordinal()] == cars - 1
+                        && counts[Region.NOSE.ordinal()] == 1 && counts[Region.WAKE.ordinal()] == 1
+                        && line.getActiveLodSegments() == expected, id + " physical sites at 350 km/h = " + expected);
+
+        g.decoupleCarriages(2, 3);
+        for (var car : g.getCarriages()) car.roofRaised = false;
+        engine.updateTopology(g);
+        publishTrainState(engine, p, g, 350 / 3.6f, TractionMode.TRACTION, 0.55f,
+                ListenerType.EXTERIOR, 0, 0, 25, front, false);
+        engine.renderBlock(samples, 256);
+        assertTrue(line.getActiveLodSegments() == expected - roofs - 1,
+                id + " opening a connection and lowering collectors removes just those sites");
+    }
+
+    private static void testShortTunnel(String id) throws Exception {
+        VehiclePreset p = ProfileLoader.loadBuiltin(id);
+        var graph = VehicleAcousticGraph.buildFormation(p);
+        int last = p.defaultCars - 1;
+        float speed = 350 / 3.6f;
+        float transit = graph.getSnapshot().centerFromHead[last] / speed;
+        var engine = new PrismriverEngine(AudioConfig.defaults(), p, graph);
+        float[] pcm = new float[512];
+        float entry = -1, exit = -1, pressure = 0;
+        for (int i = 0; i < (transit + 1) * 48000 / 256; i++) {
+            float time = i * 256 / 48000f;
+            EnvironmentType env = time >= .1f && time < .6f ? EnvironmentType.TUNNEL : EnvironmentType.VIADUCT;
+            publishTrainState(engine, p, graph, speed, TractionMode.COASTING, 0,
+                    ListenerType.PASSENGER_CABIN, last, 0, 0, speed * time, false, 1.7f, env, 0);
+            engine.renderBlock(pcm, 256);
+            if (time < .3f) pressure = Math.max(pressure, engine.getStats().earPressureAmount);
+            if (engine.getStats().activeEnvironmentType == EnvironmentType.TUNNEL) {
+                if (entry < 0) entry = time;
+            } else if (entry >= 0 && exit < 0) exit = time;
+        }
+        assertTrue(pressure > .4f && Math.abs(entry - .1f - transit) < .012f
+                        && Math.abs(exit - .6f - transit) < .012f,
+                String.format("%s rear cabin follows a short tunnel after the nose (%.3fs to %.3fs)", id, entry, exit));
+    }
+
+    private static void testApproachEars() throws Exception {
+        VehiclePreset p = ProfileLoader.loadBuiltin("crh380a");
+        p.tuning.reverbEnabled = false;
+        var graph = VehicleAcousticGraph.buildFormation(p);
+        // Reflect the listener across the track and measure the lag on the rendered
+        // signal. Both ears must receive the moving source, with the near ear first.
+        for (int side : new int[]{-1, 1}) {
+            var engine = new PrismriverEngine(AudioConfig.defaults(), p, graph);
+            engine.setBusSolo(SourceBus.AERODYNAMIC, true);
+            float[] pcm = new float[512];
+            float[] clip = new float[48 * 512];
+            float speed = 350 / 3.6f;
+            for (int i = 0; i < 192; i++) {
+                publishTrainState(engine, p, graph, speed, TractionMode.COASTING, 0,
+                        ListenerType.EXTERIOR, 0, 0, 16 * side, -180 + i * speed * 256 / 48000, false);
+                engine.renderBlock(pcm, 256);
+                if (i >= 144) System.arraycopy(pcm, 0, clip, (i - 144) * 512, 512);
+            }
+            double best = 0;
+            int peakLag = 0;
+            for (int lag = -40; lag <= 40; lag++) {
+                double xy = 0, xx = 0, yy = 0;
+                for (int i = 42; i < clip.length / 2 - 42; i++) {
+                    float x = clip[2 * i], y = clip[2 * (i + lag) + 1];
+                    xx += x * x;
+                    yy += y * y;
+                    xy += x * y;
+                }
+                double corr = xy / Math.sqrt(xx * yy + 1e-24);
+                if (corr > best) { best = corr; peakLag = lag; }
+            }
+            assertTrue(peakLag * side >= 18 && peakLag * side <= 36 && best > .55,
+                    String.format("Moving source on track side %d has interaural lag %d samples (corr %.2f)",
+                            side, peakLag, best));
+        }
+    }
+
+    private static void testBlowerTexture() throws Exception {
+        var p = ProfileLoader.loadBuiltin("crh380a");
+        var blower = new willow.train.prismriver.source.MotorMechanicalSource(34L);
+        var state = new willow.train.prismriver.physics.MotorState();
+        state.tractionMode = TractionMode.OFF;
+        float[] pcm = new float[256];
+        float[] idle = new float[48 * 256];
+        for (int i = 0; i < 256; i++) {
+            blower.renderBlock(p.getFallbackMechanical(), state, true, pcm, 256, 48000, 1);
+            if (i >= 208) System.arraycopy(pcm, 0, idle, (i - 208) * 256, 256);
+        }
+        double power = 0, maxPeriodicity = 0;
+        for (float s : idle) power += s * s;
+        for (int lag = 120; lag < 220; lag++) {
+            double repeat = 0;
+            for (int i = lag; i < idle.length; i++) repeat += idle[i] * idle[i - lag];
+            maxPeriodicity = Math.max(maxPeriodicity, repeat / power);
+        }
+        assertTrue(power > .001 && maxPeriodicity < .50,
+                String.format("Idle blower contains airflow without a dominant repeating tone (%.2f)", maxPeriodicity));
+    }
+
+    private static void testTunnelTransit(String id) throws Exception {
+        VehiclePreset p = ProfileLoader.loadBuiltin(id);
+        var g = VehicleAcousticGraph.buildFormation(p);
+        PrismriverEngine engine = new PrismriverEngine(AudioConfig.defaults(), p, g);
+        float[] stereo = new float[512];
+        publishTrainState(engine, p, g, 0, TractionMode.OFF, 0, ListenerType.PASSENGER_CABIN,
+                1, 0, 0, 0, false);
+        engine.triggerTunnelPortal(true, 0);
+        engine.renderBlock(stereo, 256);
+        assertTrue(engine.getStats().earPressureAmount == 0, "Stationary portal change has no pressure pulse");
+        float speed = 350 / 3.6f;
+        publishTrainState(engine, p, g, speed, TractionMode.TRACTION, 0.55f, ListenerType.PASSENGER_CABIN,
+                1, 0, 0, 0, false);
+        engine.triggerTunnelPortal(true, speed);
+        engine.renderBlock(stereo, 256);
+        float previous = engine.getStats().earPressureAmount;
+        float at = -1;
+        for (int i = 1; i < 900; i++) {
+            engine.renderBlock(stereo, 256);
+            float current = engine.getStats().earPressureAmount;
+            if (current > previous + 0.1f) {
+                at = i * 256 / 48000f;
+                break;
+            }
+            previous = current;
+        }
+        assertTrue(Math.abs(at - g.getSnapshot().trainLength / speed) < 0.006f,
+                String.format("%s tail crosses the tunnel portal after %.3f s", id, at));
+    }
+
+    private static void testIntegerDelayTaps() {
+        var block = new VariableDelayLine(48);
+        var scalar = new VariableDelayLine(48);
+        float maxTapError = 0;
+        for (int n : new int[]{31, 38, 64, 139}) {
+            float[] input = new float[n], output = new float[n];
+            for (int i = 0; i < n; i++) scalar.writeSample(input[i] = n + i);
+            block.writeBlock(input, n);
+            int base = block.blockStartWriteIndex(n);
+            for (float delay : new float[]{0, 2, 13, 17.5f, 99}) {
+                block.readTapBlockMono(base, n, delay, delay, output);
+                for (int i = 0; i < n; i++) {
+                    float expected = scalar.readInterpolatedAt((scalar.blockStartWriteIndex(n) + i) % scalar.capacity(), delay);
+                    maxTapError = Math.max(maxTapError, Math.abs(output[i] - expected));
+                }
+            }
+        }
+        assertTrue(maxTapError == 0, "Block delay taps match scalar interpolation across wrap and long writes");
+    }
+
+    private static void testPwmOutput() throws Exception {
+        var p = ProfileLoader.loadBuiltin("crh380a");
+        var motor = p.motors.get("crh380a_2501_2513_reference");
+        motor.resonanceFilters = false;
+        for (var stage : motor.modulationStages) stage.carrierSpreadHz = 0;
+        // Keep broadband excitation ON. Check actual oscillator levels, not only metadata.
+        for (float speed : new float[]{3, 7.4f, 21}) {
+            for (float load : new float[]{.82f, -.56f}) {
+                var state = new MotorState();
+                state.deriveFromKinematics(speed, .86f, 69f / 29, 2, 1.65f, load, .88f,
+                        load > 0 ? TractionMode.TRACTION : TractionMode.REGEN_BRAKING);
+                var source = new ElectromagneticSource(1001L);
+                float target = (speed < 20 ? 400 : 1000) + 2 * state.statorFreqHz;
+                float[] block = new float[256];
+                int count = 128 * block.length;
+                double real = 0, imag = 0;
+                for (int i = -100; i < 128; i++) {
+                    source.renderBlock(motor, state, block, block.length, 48000, 1);
+                    if (i < 0) continue;
+                    for (int j = 0; j < block.length; j++) {
+                        int k = i * block.length + j;
+                        double phase = 2 * Math.PI * k / 48000 * target;
+                        double value = block[j] * (.5 - .5 * Math.cos(2 * Math.PI * k / count));
+                        real += value * Math.cos(phase);
+                        imag += value * Math.sin(phase);
+                    }
+                }
+                var frame = source.getLastSpectralFrame();
+                double expected = 0, measured = 4 * Math.hypot(real, imag) / count;
+                for (int i = 0; i < frame.count; i++)
+                    if (Math.abs(frame.freqs[i] - target) < .01) expected = frame.amps[i];
+                assertTrue(expected > 0 && Math.abs(measured / expected - 1) < .15,
+                        String.format("PCM carrier + 2fe at %.1f m/s, torque %.2f, %.1f Hz: %.5f vs %.5f",
+                                speed, load, target, measured, expected));
+            }
+        }
+
+        // Change a test-only carrier at fixed speed and verify the same shift after propagation.
+        var graph = VehicleAcousticGraph.buildFormation(p);
+        for (ListenerType type : new ListenerType[]{ListenerType.EXTERIOR, ListenerType.PASSENGER_CABIN}) {
+            for (int carrier : new int[]{400, 600}) {
+                motor.modulationStages.get(0).annotatedCarrierHz = carrier;
+                var engine = new PrismriverEngine(AudioConfig.defaults(), p, graph, 1001L);
+                engine.setBusSolo(SourceBus.ELECTROMAGNETIC, true);
+                float[] stereo = new float[512];
+                var lower = new BiquadFilter();
+                var upper = new BiquadFilter();
+                lower.configure(BiquadFilter.FilterType.BANDPASS, 48000, 400, 6, 0);
+                upper.configure(BiquadFilter.FilterType.BANDPASS, 48000, 600, 9, 0);
+                double low = 0, high = 0;
+                for (int i = 0; i < 185; i++) {
+                    publishTrainState(engine, p, graph, 7.4f, TractionMode.TRACTION, .82f, type,
+                            4, 0, 4.5f, 88 + i * 7.4f * 256 / 48000, false,
+                            1.7f, EnvironmentType.STATION_PLATFORM, 0);
+                    engine.renderBlock(stereo, 256);
+                    for (int j = 0; j < 512; j += 2) {
+                        float a = lower.processSample(stereo[j]), b = upper.processSample(stereo[j]);
+                        if (i >= 55) { low += a * a; high += b * b; }
+                    }
+                }
+                assertTrue(carrier == 400 ? low > 1.5 * high : high > 1.5 * low,
+                        String.format("Transmitted EM %s, test carrier %d Hz, 400/600 power ratio %.2f",
+                                type, carrier, low / high));
+            }
+        }
+    }
+
+    private static void testUnderframeTransfer() throws Exception {
+        var p = ProfileLoader.loadBuiltin("crh380al");
+        var graph = VehicleAcousticGraph.buildFormation(p);
+        p.tuning.reverbEnabled = false;
+        for (ListenerType seat : new ListenerType[]{ListenerType.PASSENGER_CABIN,
+                ListenerType.DRIVER_CAB, ListenerType.EXTERIOR}) {
+            float[] levels = new float[2];
+            for (int i = 0; i < levels.length; i++) {
+                p.getFallbackCarbody().underframeReflection = i == 0 ? 0 : .65f;
+                var e = new PrismriverEngine(AudioConfig.defaults(), p, graph, 1001L);
+                e.setBusSolo(SourceBus.ELECTROMAGNETIC, true);
+                publishTrainState(e, p, graph, 7.4f, TractionMode.TRACTION, .82f, seat,
+                        seat == ListenerType.DRIVER_CAB ? 0 : 4, 0, 4.5f, 88, false);
+                levels[i] = renderAndMeasureRms(e, new float[512], 140);
+            }
+            assertTrue(levels[1] > .1 * levels[0] && levels[1] < .9 * levels[0],
+                    String.format("Passive bay response %s, fixed speed and drive: %.5f -> %.5f",
+                            seat, levels[0], levels[1]));
+        }
+    }
+
+    private static void testDistributedRails() throws Exception {
+        VehiclePreset p = ProfileLoader.loadBuiltin("crh380al");
+        p.tuning.reverbEnabled = false;
+        p.exterior.groundReflectionGain = 0;
+        var rail = p.getFallbackWheelRail();
+        rail.lowBandGain = rail.highBandGain = 0;
+        rail.railDecayDbPerMeter = .32f;
+        var restored = ProfileLoader.fromJson(ProfileLoader.toJson(p)).getFallbackWheelRail();
+        assertTrue(Math.abs(restored.railDecayDbPerMeter - .32f) < 1e-5f,
+                "Rail vibration decay survives preset round trip");
+
+        // One isolated band, constant speed. The head starts 180 m away and
+        // crosses the listener after 2.25 s. No pass-by timing in the renderer.
+        float[] open = railApproach(p, 80, 480);
+        double far = railPower(open, .90, 1.30, false);
+        double near = railPower(open, 2.12, 2.52, false);
+        assertTrue(far > 0 && near > 6 * far,
+                "Distant fixed rails are audible before the moving wheel reaches the listener");
+        double farBrightness = railPower(open, .90, 1.30, true) / far;
+        double nearBrightness = railPower(open, 2.12, 2.52, true) / near;
+        assertTrue(nearBrightness > 1.10 * farBrightness,
+                "Received rail bandwidth increases on approach");
+        // With a cold start even the closest active patch needs rail and air travel.
+        // A weakly damped rail can be heard before sound from the contact point (180/c).
+        double early = railPower(open, .40, .50, false);
+        rail.railDecayDbPerMeter = 2;
+        float[] damped = railApproach(p, 80, 110);
+        assertTrue(railPower(open, 0, .23, false) == 0 && early > 0
+                        && railPower(damped, .40, .50, false) < .1 * early,
+                "Precursor respects travel times and attenuates with rail decay");
+        rail.roughnessLevel = 0;
+        float[] smooth = railApproach(p, 80, 180);
+        assertTrue(railPower(smooth, 0, .95, false) == 0,
+                "Smooth rail cannot trigger an independent approach sound");
+    }
+
+    private static float[] railApproach(VehiclePreset p, float speed, int blocks) {
+        var graph = VehicleAcousticGraph.buildFormation(p);
+        var engine = new PrismriverEngine(AudioConfig.defaults(), p, graph, 1001L);
+        engine.setBusSolo(SourceBus.WHEEL_RAIL, true);
+        engine.setOutputMode(OutputMode.RAW);
+        engine.setDopplerMode(DopplerMode.HYBRID);
+        float[] block = new float[512], mono = new float[blocks * 256];
+        for (int i = 0; i < blocks; i++) {
+            publishTrainState(engine, p, graph, speed, TractionMode.COASTING, 0, ListenerType.EXTERIOR,
+                    0, 0, 15, -180 + i * speed * 256 / 48000, false, 1.7f, EnvironmentType.OPEN_FIELD, 0);
+            engine.renderBlock(block, 256);
+            for (int j = 0; j < 256; j++) mono[i * 256 + j] = block[j * 2];
+        }
+        return mono;
+    }
+
+    private static double railPower(float[] clip, double start, double end, boolean difference) {
+        int first = (int) (start * 48000), last = (int) (end * 48000);
+        double sum = 0;
+        for (int i = first; i < last; i++) {
+            double sample = difference && i > 0 ? clip[i] - clip[i - 1] : clip[i];
+            sum += sample * sample;
+        }
+        return sum / (last - first);
+    }
+
+    private static void testImageAndBarrier() throws Exception {
+        float[] direct = renderWheels(0, EnvironmentType.OPEN_FIELD, 0);
+        float[] reflected = renderWheels(0.6f, EnvironmentType.OPEN_FIELD, 0);
+        float[] elevated = renderWheels(0.6f, EnvironmentType.OPEN_FIELD, 64);
+        float[] shielded = renderWheels(0, EnvironmentType.NOISE_BARRIER, 0);
+        int onset = 0;
+        while (onset < direct.length && direct[onset] == 0) onset++;
+        int reflection = 0;
+        while (reflection < direct.length && direct[reflection] == reflected[reflection]) reflection++;
+        double diff = 0, power = 0, filtered = 0, translation = 0;
+        for (int i = 0; i < direct.length; i++) {
+            diff += Math.abs(direct[i] - reflected[i]);
+            power += direct[i] * direct[i];
+            filtered += shielded[i] * shielded[i];
+            translation += Math.abs(elevated[i] - reflected[i]);
+        }
+        assertTrue(onset > 2 * 3000 && reflection > onset && diff > 0.1,
+                "Ground image arrives separately after the direct wheel signal");
+        assertTrue(translation < 0.01, "Raising the entire scene preserves ground interference");
+        assertTrue(power > 0 && filtered > 0 && filtered < 0.4 * power, "Screen attenuates low-mounted rolling sources");
+    }
+
+    private static float[] renderWheels(float ground, EnvironmentType environment, float altitude) throws Exception {
+        VehiclePreset p = ProfileLoader.loadBuiltin("crh380a");
+        p.exterior.groundReflectionGain = ground;
+        VehicleAcousticGraph g = VehicleAcousticGraph.buildFormation(p);
+        PrismriverEngine engine = new PrismriverEngine(AudioConfig.defaults(), p, g);
+        engine.setOutputMode(OutputMode.RAW);
+        engine.setDopplerMode(DopplerMode.DELAY_LINE_DOPPLER);
+        engine.setBusSolo(SourceBus.WHEEL_RAIL, true);
+        float[] buf = new float[512], pcm = new float[512 * 48];
+        for (int i = 0; i < 48; i++) {
+            publishTrainState(engine, p, g, 80, TractionMode.COASTING, 0, ListenerType.EXTERIOR,
+                    0, 0, 25, 100 + i * 256 * 80 / 48000f, false, 3.5f, environment, altitude);
+            engine.renderBlock(buf, 256);
+            System.arraycopy(buf, 0, pcm, i * 512, 512);
+        }
+        return pcm;
+    }
+
     private static void testJsonRoundTrip(VehiclePreset preset) {
         String json = ProfileLoader.toJson(preset);
         VehiclePreset reloaded = ProfileLoader.fromJson(json);
@@ -84,6 +480,8 @@ public final class PrismriverVerificationSuite {
         assertTrue("unverified".equals(reloaded.transferability), "JSON round-trip preserves transferability=unverified");
         assertTrue(reloaded.motors.get("crh380a_2501_2513_reference").modulationStages.size() == 4,
                 "JSON round-trip preserves 4 PWM modulation stages (async_400/async_1000/sync_3/sync_1)");
+        assertTrue(reloaded.getFallbackCarbody().underframeReflection == .65f,
+                "JSON round-trip preserves the estimated underframe reflection ratio");
     }
 
     private static void testFourStagePwmAndContinuousSweep(VehiclePreset preset) {
@@ -212,15 +610,15 @@ public final class PrismriverVerificationSuite {
         VehicleAcousticGraph g = buildConsist(preset, 16, false);
         PrismriverEngine eng = new PrismriverEngine(AudioConfig.defaults(), preset, g);
         float[] stereo = new float[256 * 2];
-        // Train length = 400 m; headX = +200 -> head at +200 (receding!), tail at -200 (approaching!) around listener at x=0
+        // Train length = 403 m; headX = +200 -> head at +200 (receding), tail at -203 (approaching!) around listener at x=0
         publishTrainState(eng, preset, g, 350.0f / 3.6f, TractionMode.TRACTION, 0.85f,
                 ListenerType.EXTERIOR, 4, 0.0f, 12.0f, 200.0f, false);
         renderAndMeasureRms(eng, stereo, 12);
         FiniteLineSource fls = eng.getExteriorLineSource();
         float headX = fls.vizSegX[0];
-        float tailX = fls.vizSegX[7];
+        float tailX = fls.vizSegX[1];
         float headDop = fls.vizSegDoppler[0];
-        float tailDop = fls.vizSegDoppler[7];
+        float tailDop = fls.vizSegDoppler[1];
         assertTrue(headX > 100.0f && tailX < -100.0f && headDop < 0.95f && tailDop > 1.05f,
                 String.format("Head/Tail finite line segments have distinct positions & opposite Doppler (headX=%.1f d=%.3f, tailX=%.1f d=%.3f)",
                         headX, headDop, tailX, tailDop));
@@ -584,9 +982,9 @@ public final class PrismriverVerificationSuite {
             cs.carriageId = cn.carriageId;
             cs.carbodyProfileId = cn.carbodyProfileId;
             cs.lengthMeters = cn.lengthMeters;
-            cs.roofEquipmentActive = cn.hasRoofEquipment;
+            cs.roofEquipmentActive = cn.roofRaised;
             // Moving in -X direction: head is at trainHeadX, trailing cars extend toward +X
-            cs.x = trainHeadX + (c + 0.5f) * cn.lengthMeters;
+            cs.x = trainHeadX + g.getSnapshot().centerFromHead[c];
             cs.y = 1.5f;
             cs.z = 5.0f; // adjacent parallel track (5 m spacing)
             cs.vx = -speedMps;
@@ -610,7 +1008,7 @@ public final class PrismriverVerificationSuite {
             bs.y = 0.5f;
             bs.z = 5.0f;
             bs.vx = -speedMps;
-            bs.motor.deriveFromKinematics(speedMps, 0.86f, 3.0345f, 2, 1.65f,
+            bs.motor.deriveFromKinematics(speedMps, 0.86f, 69f / 29, 2, 1.65f,
                     torque, 0.85f, bn.powered ? mode : TractionMode.OFF);
         }
         snap.listener.type = ListenerType.EXTERIOR;
@@ -683,7 +1081,7 @@ public final class PrismriverVerificationSuite {
                     String.format("Exterior DopplerMode.%s renders clean stereo output (RMS=%.4f)", mode, rms));
         }
 
-        // Verify LOD 8 -> 4 -> 1 -> 0 transitions by distance
+        // Independent sites fade by propagation distance. Gaps are omitted in the far field.
         publishTrainState(engine, preset, g, 300.0f / 3.6f, TractionMode.TRACTION, 0.8f,
                 ListenerType.EXTERIOR, 4, 0.0f, 15.0f, 200.0f, false);
         renderAndMeasureRms(engine, stereo, 5);
@@ -704,7 +1102,7 @@ public final class PrismriverVerificationSuite {
         renderAndMeasureRms(engine, stereo, 5);
         int lodCull = engine.getStats().activeLodSegments;
 
-        assertTrue(lodNear == 8 && lodMid == 4 && lodFar == 1 && lodCull == 0,
+        assertTrue(lodNear >= 64 && lodMid > 16 && lodMid <= lodNear && lodFar > 0 && lodFar < lodMid && lodCull == 0,
                 String.format("Exterior LOD transitions verified: near=%d, mid=%d, far=%d, culled=%d",
                         lodNear, lodMid, lodFar, lodCull));
 
@@ -797,9 +1195,27 @@ public final class PrismriverVerificationSuite {
         float exhaustRms = renderAndMeasureRms(engine, stereo, 16);
         assertTrue(exhaustRms > 0.004f, String.format("Air compressor stop triggers pneumatic unload exhaust (RMS=%.4f)", exhaustRms));
 
-        // 4. Rail switch double-axle clack
-        engine.triggerSwitchImpact(1.0f);
-        float switchRms = renderAndMeasureRms(engine, stereo, 12);
+        // Compare identical moving trains so rolling noise and earlier compressor events cannot pass this test.
+        PrismriverEngine frog = new PrismriverEngine(AudioConfig.defaults(), preset, g, 42L);
+        PrismriverEngine plain = new PrismriverEngine(AudioConfig.defaults(), preset, g, 42L);
+        for (PrismriverEngine run : new PrismriverEngine[]{frog, plain}) {
+            run.setBusSolo(SourceBus.WHEEL_RAIL, true);
+            publishTrainState(run, preset, g, 45.0f / 3.6f, TractionMode.OFF, 0,
+                    ListenerType.EXTERIOR, 4, 0, 12, 0, false);
+            renderAndMeasureRms(run, stereo, 32);
+        }
+        frog.triggerSwitchImpact(1.0f);
+        float[] reference = new float[stereo.length];
+        double impactSq = 0;
+        for (int b = 0; b < 12; b++) {
+            frog.renderBlock(stereo, 256);
+            plain.renderBlock(reference, 256);
+            for (int i = 0; i < stereo.length; i++) {
+                float delta = stereo[i] - reference[i];
+                impactSq += delta * delta;
+            }
+        }
+        double switchRms = Math.sqrt(impactSq / (12 * stereo.length));
         assertTrue(switchRms > 0.005f, String.format("Rail switch trigger produces impact transient (RMS=%.4f)", switchRms));
 
         // 5. Curve wheel-flange squeal boosts WHEEL_RAIL energy noticeably (clean isolated engine)
@@ -814,11 +1230,11 @@ public final class PrismriverVerificationSuite {
         assertTrue(curveWrRms > straightWrRms * 1.4f,
                 String.format("Curve flange squeal increases wheel-rail energy (straight=%.4f -> curve=%.4f)", straightWrRms, curveWrRms));
 
-        // 6. Pantograph detachment arc on pantograph-equipped carriage (car 3)
-        engine.setBusSolo(willow.train.prismriver.api.SourceBus.MOTOR_MECHANICAL, false);
+        // 6. Pantograph detachment arc on pantograph-equipped carriage (car 5)
+        engine.setBusSolo(willow.train.prismriver.api.SourceBus.WHEEL_RAIL, false);
         engine.setBusSolo(willow.train.prismriver.api.SourceBus.AMBIENT, true);
         publishTrainState(engine, preset, g, 250.0f / 3.6f, TractionMode.TRACTION, 0.7f,
-                ListenerType.PASSENGER_CABIN, 3, 0.0f, 15.0f, 0.0f, false);
+                ListenerType.PASSENGER_CABIN, 4, 0.0f, 15.0f, 0.0f, false);
         engine.triggerPantographArc(1.0f);
         float arcRms = renderAndMeasureRms(engine, stereo, 12);
         assertTrue(arcRms > 0.006f, String.format("Pantograph detachment arc produces high-voltage transient (RMS=%.4f)", arcRms));
@@ -1143,7 +1559,7 @@ public final class PrismriverVerificationSuite {
         curveEng.renderBlock(buf1, 256);
         float curveDist = curveEng.getExteriorLineSource().vizNearestDistanceMeters;
         int curveLod = curveEng.getExteriorLineSource().getActiveLodSegments();
-        assertTrue(curveDist < 14.0f && curveLod == 8,
+        assertTrue(curveDist < 14.0f && curveLod == 16 + 15 + 2,
                 String.format("90-deg curved consist computes true per-carriage minDist (dist=%.1fm, LOD=%d)",
                         curveDist, curveLod));
 
@@ -1189,11 +1605,69 @@ public final class PrismriverVerificationSuite {
         return (float) Math.sqrt(sumSq / Math.max(1, count));
     }
 
+    private static void exportReferencePass(Path outDir, String id) throws Exception {
+        VehiclePreset p = ProfileLoader.loadBuiltin(id);
+        VehicleAcousticGraph g = VehicleAcousticGraph.buildFormation(p);
+        PrismriverEngine renderer = new PrismriverEngine(AudioConfig.defaults(), p, g);
+        final int sr = 48000;
+        final float v = 350 / 3.6f;
+        final int frames = Math.round((640 + g.getSnapshot().trainLength) * sr / v);
+        float[] stereo = new float[frames * 2], block = new float[512];
+        float peak = 0;
+        double centerEnergy = 0, edgeEnergy = 0;
+        for (int offset = 0; offset < frames; offset += 256) {
+            float head = -320 + offset * v / sr;
+            publishTrainState(renderer, p, g, v, TractionMode.TRACTION, 0.55f, ListenerType.EXTERIOR,
+                    0, 0, 25, head, false, 3.5f, EnvironmentType.OPEN_FIELD, 0);
+            renderer.renderBlock(block, 256);
+            int count = Math.min(256, frames - offset) * 2;
+            for (int j = 0; j < count; j++) {
+                float x = block[j];
+                peak = Math.max(peak, Math.abs(x));
+                if (Math.abs(offset - frames / 2) < sr / 2) centerEnergy += x * x;
+                if (offset < sr / 2 || offset >= frames - sr / 2) edgeEnergy += x * x;
+            }
+            System.arraycopy(block, 0, stereo, offset * 2, count);
+        }
+        assertTrue(peak < 0.95f && peak > 0.02f && centerEnergy > 10 * edgeEnergy,
+                String.format("%s 350 km/h pass has headroom and a clear approach and departure (peak=%.3f)", id, peak));
+        Path wav = outDir.resolve(id + "_350kmh_25m.wav");
+        WavExporter.writePcm16Stereo(wav, sr, stereo, frames);
+        assertTrue(wav.toFile().length() == 44L + frames * 4L, "Complete reference pass: " + wav);
+    }
+
+    private static void exportInteriorPass(Path outDir, ListenerType listener) throws Exception {
+        VehiclePreset p = ProfileLoader.loadBuiltin("crh380a");
+        var graph = VehicleAcousticGraph.buildFormation(p);
+        PrismriverEngine engine = new PrismriverEngine(AudioConfig.defaults(), p, graph);
+        int frames = 48000 * 9;
+        float[] stereo = new float[frames * 2], block = new float[512];
+        float speed = 350 / 3.6f, peak = 0;
+        for (int offset = 0; offset < frames; offset += 256) {
+            float seconds = offset / 48000f;
+            EnvironmentType env = seconds >= 1.5f && seconds < 5.5f ? EnvironmentType.TUNNEL : EnvironmentType.VIADUCT;
+            publishTrainState(engine, p, graph, speed, TractionMode.TRACTION, 0.55f, listener,
+                    listener == ListenerType.DRIVER_CAB ? 0 : 4, 0, 0, speed * seconds, false, 1.7f, env, 0);
+            engine.renderBlock(block, 256);
+            int count = 2 * Math.min(256, frames - offset);
+            for (int i = 0; i < count; i++) peak = Math.max(peak, Math.abs(block[i]));
+            System.arraycopy(block, 0, stereo, 2 * offset, count);
+        }
+        Path wav = outDir.resolve(listener == ListenerType.DRIVER_CAB
+                ? "crh380a_350kmh_driver_tunnel.wav" : "crh380a_350kmh_cabin_tunnel.wav");
+        WavExporter.writePcm16Stereo(wav, 48000, stereo, frames);
+        assertTrue(peak > 0.01f && peak < 0.95f, String.format("Interior tunnel pass %s (peak=%.3f)", listener, peak));
+    }
+
     private static void exportVerificationWavs(VehiclePreset preset) throws Exception {
         Path outDir = Path.of("build", "wav-samples");
+        exportReferencePass(outDir, "crh380a");
+        exportReferencePass(outDir, "crh380al");
+        exportInteriorPass(outDir, ListenerType.PASSENGER_CABIN);
+        exportInteriorPass(outDir, ListenerType.DRIVER_CAB);
         VehicleAcousticGraph g = buildConsist(preset, 16, false);
 
-        // 1. 6s Cabin acceleration sweep (0 -> 260 km/h traversing all 4 PWM stages) RAW vs TUNED
+        // 1. 6s Cabin acceleration sweep (0 -> 260 km/h, compressed in time) RAW vs TUNED
         for (OutputMode mode : new OutputMode[]{OutputMode.RAW, OutputMode.TUNED}) {
             PrismriverEngine engine = new PrismriverEngine(AudioConfig.defaults(), preset, g);
             engine.setOutputMode(mode);
@@ -1247,9 +1721,9 @@ public final class PrismriverVerificationSuite {
         benchmarkScene("Cabin (64-car Long Consist - O(1) check)", preset, 64, ListenerType.PASSENGER_CABIN, DopplerMode.HYBRID, false);
         benchmarkScene("Cabin (128-car Long Consist - O(1) check)", preset, 128, ListenerType.PASSENGER_CABIN, DopplerMode.HYBRID, false);
         benchmarkScene("Driver Cab (16-car)", preset, 16, ListenerType.DRIVER_CAB, DopplerMode.HYBRID, false);
-        benchmarkScene("Exterior Near LOD=8 (HYBRID Doppler)", preset, 16, ListenerType.EXTERIOR, DopplerMode.HYBRID, true);
-        benchmarkScene("Exterior Near LOD=8 (OSCILLATOR_DOPPLER)", preset, 16, ListenerType.EXTERIOR, DopplerMode.OSCILLATOR_DOPPLER, true);
-        benchmarkScene("Exterior Near LOD=8 (DELAY_LINE_DOPPLER)", preset, 16, ListenerType.EXTERIOR, DopplerMode.DELAY_LINE_DOPPLER, true);
+        benchmarkScene("Exterior 16-car (HYBRID Doppler)", preset, 16, ListenerType.EXTERIOR, DopplerMode.HYBRID, true);
+        benchmarkScene("Exterior 16-car (OSCILLATOR_DOPPLER)", preset, 16, ListenerType.EXTERIOR, DopplerMode.OSCILLATOR_DOPPLER, true);
+        benchmarkScene("Exterior 16-car (DELAY_LINE_DOPPLER)", preset, 16, ListenerType.EXTERIOR, DopplerMode.DELAY_LINE_DOPPLER, true);
     }
 
     private static void benchmarkScene(String label, VehiclePreset preset, int cars,
@@ -1287,7 +1761,7 @@ public final class PrismriverVerificationSuite {
         System.out.printf("  %-44s | Avg: %.3f ms | P95: %.3f ms | P99: %.3f ms | Max: %.3f ms%n",
                 label, avgMs, p95Ms, p99Ms, maxMs);
         assertTrue(p95Ms < 1.50 && p99Ms < 2.00,
-                label + " within real-time latency budget (P95=" + String.format("%.3f", p95Ms) + "ms)");
+                label + String.format(" within real-time latency budget (P95=%.3fms, P99=%.3fms)", p95Ms, p99Ms));
     }
 
     private static float renderAndMeasureRms(PrismriverEngine engine, float[] stereo, int blocks) {
@@ -1306,8 +1780,8 @@ public final class PrismriverVerificationSuite {
     }
 
     private static VehicleAcousticGraph buildConsist(VehiclePreset preset, int cars, boolean mixed) {
-        VehicleAcousticGraph g = VehicleAcousticGraph.buildLinearFormation(
-                cars, preset.defaultCarbodyProfileRef, 25.0f,
+        VehicleAcousticGraph g = cars == preset.defaultCars ? VehicleAcousticGraph.buildFormation(preset)
+                : VehicleAcousticGraph.buildLinearFormation(cars, preset.defaultCarbodyProfileRef, 25.0f,
                 preset.defaultPoweredBogieProfileRef, preset.defaultTrailerBogieProfileRef, true);
         if (mixed && preset.bogies.containsKey("mixed_alt_powered_bogie")) {
             for (int b = 0; b < g.getBogies().size(); b++) {
@@ -1324,6 +1798,15 @@ public final class PrismriverVerificationSuite {
                                           float speedMps, TractionMode mode, float torque,
                                           ListenerType lisType, int lisCar, float lisExtX, float lisExtZ,
                                           float trainHeadX, boolean wheelSlipUnit1) {
+        publishTrainState(engine, preset, g, speedMps, mode, torque, lisType, lisCar, lisExtX, lisExtZ,
+                trainHeadX, wheelSlipUnit1, 1.7f, EnvironmentType.VIADUCT, 0);
+    }
+
+    private static void publishTrainState(PrismriverEngine engine, VehiclePreset preset, VehicleAcousticGraph g,
+                                          float speedMps, TractionMode mode, float torque,
+                                          ListenerType lisType, int lisCar, float lisExtX, float lisExtZ,
+                                          float trainHeadX, boolean wheelSlipUnit1, float height,
+                                          EnvironmentType environment, float altitude) {
         AudioSnapshot snap = engine.beginSnapshotWrite();
         int nc = g.getCarriages().size();
         int nb = g.getBogies().size();
@@ -1340,9 +1823,9 @@ public final class PrismriverVerificationSuite {
             cs.carriageId = cn.carriageId;
             cs.carbodyProfileId = cn.carbodyProfileId;
             cs.lengthMeters = cn.lengthMeters;
-            cs.roofEquipmentActive = cn.hasRoofEquipment;
-            cs.x = trainHeadX - (c + 0.5f) * cn.lengthMeters;
-            cs.y = 1.5f;
+            cs.roofEquipmentActive = cn.roofRaised;
+            cs.x = trainHeadX - g.getSnapshot().centerFromHead[c];
+            cs.y = altitude + 1.5f;
             cs.z = 0.0f;
             cs.vx = speedMps;
             cs.forwardX = 1.0f;
@@ -1358,21 +1841,26 @@ public final class PrismriverVerificationSuite {
             bs.powered = bn.powered;
             bs.active = true;
             bs.x = parent.x + bn.localOffsetMeters;
-            bs.y = 0.5f;
+            bs.y = altitude + 0.5f;
             bs.z = 0.0f;
             bs.vx = speedMps;
             float effSpeed = (wheelSlipUnit1 && bn.powered && (bn.carriageIndex == 1 || bn.carriageIndex == 2))
                     ? speedMps * 1.18f : speedMps;
-            bs.motor.deriveFromKinematics(effSpeed, 0.86f, 3.0345f, 2, 1.65f,
+            var profile = preset.getBogie(bn.bogieProfileId);
+            var gearbox = preset.getGearbox(profile.gearboxProfileRef);
+            bs.motor.deriveFromKinematics(effSpeed, preset.getWheelRail(profile.wheelRailProfileRef).wheelDiameterMeters,
+                    gearbox != null ? gearbox.gearRatio : 1, 2, 1.65f,
                     torque, 0.85f, bn.powered ? mode : TractionMode.OFF);
         }
 
         snap.listener.type = lisType;
+        snap.listener.environmentType = environment;
+        snap.environmentAtTrainHead = lisType != ListenerType.EXTERIOR;
         snap.listener.carriageIndex = lisCar;
         if (lisType == ListenerType.EXTERIOR) {
-            snap.listener.setPosition(lisExtX, 1.7f, lisExtZ);
+            snap.listener.setPosition(lisExtX, altitude + height, lisExtZ);
             snap.listener.setVelocity(0, 0, 0);
-            snap.listener.setOrientation(0, 0, -1, 0, 1, 0);
+            snap.listener.setOrientation(0, 0, lisExtZ < 0 ? 1 : -1, 0, 1, 0);
         } else {
             CarriageRuntimeState host = snap.carriages[Math.min(lisCar, nc - 1)];
             snap.listener.setPosition(host.x, host.y + 0.8f, host.z);
