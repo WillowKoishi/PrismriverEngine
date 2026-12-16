@@ -8,6 +8,9 @@ public final class WheelRailAcousticProfile {
     public float roughnessLevel = 0.55f;
     /** Estimated vibration level decay along the rail in the mid band, dB/m. */
     public float railDecayDbPerMeter = 0.45f;
+    /** Effective rail seat parameters for the compact loaded span. Estimates. */
+    public float supportSpacingMeters = .625f;
+    public float padStiffnessMNPerMeter = 200;
     public float velocityExponent = 1.45f;
     public float referenceVelocityMps = 80.0f;
     public float lowBandGain = 0.45f;

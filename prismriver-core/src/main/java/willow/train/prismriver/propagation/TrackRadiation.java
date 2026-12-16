@@ -7,6 +7,7 @@ import willow.train.prismriver.dsp.BiquadFilter;
 import willow.train.prismriver.dsp.EarPath;
 import willow.train.prismriver.dsp.FastMath;
 import willow.train.prismriver.dsp.NoiseGenerator;
+import willow.train.prismriver.physics.BogieRuntimeState;
 import willow.train.prismriver.physics.CarriageRuntimeState;
 import willow.train.prismriver.profile.ExteriorLineSourceConfig;
 import willow.train.prismriver.profile.WheelRailAcousticProfile;
@@ -20,6 +21,8 @@ import willow.train.prismriver.source.WheelRailSource;
  */
 final class TrackRadiation {
     private static final int DIRECTIONS = 7;
+    private static final float SPAN_Q = 10; // estimated effective damping
+    private static final float FWHM_SQUARED = (float) (8 * Math.log(2));
     // Resolve the contact closely, and use larger integration intervals where
     // the vibration is weaker. Even at 0.2 dB/m the discarded tail is below 1%.
     private static final float[] EDGES = {1, 2, 3.5f, 5.5f, 8, 11, 15, 20, 27, 36, 48, 64, 84, 110};
@@ -33,37 +36,41 @@ final class TrackRadiation {
     private final int cell, mask, rate;
     private int bin, phase;
     private float previousDecay;
+    private float vx, vy, vz, seatHz;
     private float nearLoss, airLossPerMeter, contactLoss;
     private float rightX, rightY, rightZ, speed, range, blockWeight;
-    private boolean enabled, delayed, movingEar;
+    private boolean enabled, movingEar;
     private float waveDenominator, imageSpacing, survival, retention, scatter;
-    private boolean covered;
     private ListenerContext listener;
     private ExteriorLineSourceConfig config;
 
     private static final class Sector {
-        final float[] arrivals, losses, pitches;
+        final float[] arrivals, losses, pitches, firstMoment, secondMoment;
+        final BiquadFilter loadedSpan = new BiquadFilter();
         final BiquadFilter lowpass = new BiquadFilter();
         final EarPath ears;
         final NoiseGenerator roughness;
         final BiquadFilter bending = new BiquadFilter();
         final BiquadFilter surface = new BiquadFilter();
-        final BiquadFilter upper = new BiquadFilter();
         final BiquadFilter radiation = new BiquadFilter();
         final float pan;
         float start, end, storedPower, storedLoss, storedPitch;
+        float storedFirst, storedSecond, spanGain, lastSpanGain;
 
         Sector(int size, int rate, float soundSpeed, float pan, long seed) {
             arrivals = new float[size];
             losses = new float[size];
             pitches = new float[size];
+            firstMoment = new float[size];
+            secondMoment = new float[size];
             ears = new EarPath(rate, soundSpeed);
             this.pan = pan;
             roughness = new NoiseGenerator(seed);
-
         }
 
-        void receive(int index, float energy, float loss, float pitch) {
+        void receive(int index, float energy, float loss, float pitch, float frequency) {
+            firstMoment[index] += energy * frequency;
+            secondMoment[index] += energy * frequency * frequency;
             arrivals[index] += energy;
             losses[index] += energy * loss;
             pitches[index] += energy * pitch;
@@ -71,31 +78,43 @@ final class TrackRadiation {
 
         void advance(int bin, int rate, float retention, float scatter) {
             start = end;
+            lastSpanGain = spanGain;
             // Propagate energy, spectral loss and receiver pitch together through
             // the late field. A scattered path loses highs on each round trip.
             float energy = arrivals[bin], loss = losses[bin], pitchSum = pitches[bin];
+            float mean = firstMoment[bin], square = secondMoment[bin];
             float injected = scatter * (1 - retention);
             storedPower = storedPower * retention + energy * injected;
             storedLoss = storedLoss * retention + loss * injected;
             storedPitch = storedPitch * retention + pitchSum * injected;
-            if (storedPower < 1e-14f) storedPower = storedLoss = storedPitch = 0;
+            storedFirst = storedFirst * retention + mean * injected;
+            storedSecond = storedSecond * retention + square * injected;
+            if (storedPower < 1e-14f) storedPower = storedLoss = storedPitch = storedFirst = storedSecond = 0;
             energy += storedPower;
             loss += storedLoss + storedPower / (3900 * 3900);
             pitchSum += storedPitch;
             end = (float) Math.sqrt(energy);
-            if (energy > 0) {
+            if (energy > 1e-28f) {
                 // Approximate a mixture of paths by its power-weighted inverse cutoff squared.
                 float pitch = FastMath.clamp(pitchSum / energy, .5f, 1.5f);
                 float hz = pitch * (float) Math.sqrt(energy / Math.max(1e-35f, loss));
+                // Approximate overlapping loaded spans by the centre and width
+                // of their received spectrum. Preserve area as the spread grows.
+                float center = (mean + storedFirst) / energy;
+                float variance = Math.max(0, (square + storedSecond) / energy - center * center);
+                // Convert the variance to a Gaussian FWHM² (8 ln 2).
+                float width = center / SPAN_Q;
+                float bandwidth = (float) Math.sqrt(width * width + FWHM_SQUARED * variance);
+                spanGain = 3.0f * (float) Math.sqrt(width / bandwidth);
+                loadedSpan.configure(BiquadFilter.FilterType.BANDPASS, rate, center, center / bandwidth, 0);
                 // A moving listener crosses wavefronts of a stationary track.
                 // Its velocity, rather than the closing speed of both trains, shifts these modes.
-                bending.configure(BiquadFilter.FilterType.BANDPASS, rate, 965 * pitch, 4.8f, 0);
-                upper.configure(BiquadFilter.FilterType.BANDPASS, rate, 1470 * pitch, 1.65f, 0);
-                radiation.configure(BiquadFilter.FilterType.BANDPASS, rate, 2240 * pitch, 2.7f, 0);
+                bending.configure(BiquadFilter.FilterType.BANDPASS, rate, 965 * pitch, 3.5f, 0);
+                radiation.configure(BiquadFilter.FilterType.BANDPASS, rate, 2150 * pitch, 1.8f, 0);
                 surface.configure(BiquadFilter.FilterType.BANDPASS, rate, 4750 * pitch, 1.5f, 0);
                 lowpass.configure(BiquadFilter.FilterType.LOWPASS, rate, hz, .71f, 0);
             }
-            arrivals[bin] = losses[bin] = pitches[bin] = 0;
+            arrivals[bin] = losses[bin] = pitches[bin] = firstMoment[bin] = secondMoment[bin] = 0;
         }
 
         float render(int begin, int count, float fraction, float step, float[] left, float[] right, float window) {
@@ -105,9 +124,11 @@ final class TrackRadiation {
                 float force = roughness.nextWhite();
                 // Bending dominates at range. Short-wave contact texture is lost
                 // first to contact averaging, air absorption and late reflections.
-                float vibration = lowpass.processSample(1.29f * bending.processSample(force)
-                        + .82f * upper.processSample(force) + .85f * radiation.processSample(force)
-                        + .59f * surface.processSample(force));
+                float span = FastMath.lerp(lastSpanGain, spanGain, fraction) * loadedSpan.processSample(force);
+                float vibration = lowpass.processSample(span
+                        + 2.6f * bending.processSample(force)
+                        + 2.0f * radiation.processSample(force)
+                        + 1.2f * surface.processSample(force));
                 peak = Math.max(peak, ears.add(vibration, pan, window * FastMath.lerp(start, end, fraction), left, right, i));
                 fraction += step;
             }
@@ -118,11 +139,14 @@ final class TrackRadiation {
             Arrays.fill(arrivals, 0);
             Arrays.fill(losses, 0);
             Arrays.fill(pitches, 0);
+            Arrays.fill(firstMoment, 0);
+            Arrays.fill(secondMoment, 0);
+            storedFirst = storedSecond = spanGain = lastSpanGain = 0;
+            loadedSpan.resetState();
             lowpass.resetState();
             start = end = storedPower = storedLoss = storedPitch = 0;
             ears.reset();
             bending.resetState();
-            upper.resetState();
             surface.resetState();
             radiation.resetState();
         }
@@ -147,7 +171,7 @@ final class TrackRadiation {
     }
 
     void begin(ListenerContext ear, ExteriorLineSourceConfig cfg, float soundSpeed, float maxRange,
-               float busGain, int frames, boolean propagate, boolean reflections) {
+               float busGain, int frames, boolean reflections) {
         if (busGain <= 0 || cfg.exteriorWheelRailGain <= 0) {
             reset();
             return;
@@ -157,13 +181,11 @@ final class TrackRadiation {
         config = cfg;
         speed = soundSpeed;
         range = maxRange;
-        delayed = propagate;
         float earSpeed2 = ear.vx * ear.vx + ear.vy * ear.vy + ear.vz * ear.vz;
         movingEar = earSpeed2 > .01f && earSpeed2 < speed * speed * .95f;
         waveDenominator = speed * speed - earSpeed2;
         // Image-source approximation of repeated reflections. Effective cross-section,
         // scattering and escape losses are estimates, not a measured station response.
-        covered = ear.environmentType == EnvironmentType.STATION_PLATFORM;
         imageSpacing = ear.environmentType == EnvironmentType.TUNNEL ? 10 : 16;
         survival = !reflections ? 0 : switch (ear.environmentType) {
             case STATION_PLATFORM -> .92f;
@@ -192,9 +214,15 @@ final class TrackRadiation {
         else { rightX = rightY = 0; rightZ = 1; }
     }
 
-    void excite(CarriageRuntimeState car, WheelRailAcousticProfile rail, float trainSpeed,
-                float x, float y, float z, float strength) {
+    void excite(CarriageRuntimeState car, BogieRuntimeState bogie, WheelRailAcousticProfile rail, float trainSpeed,
+                float x, float y, float z, float strength, float contactPower) {
         if (!enabled || rail == null || trainSpeed < .15f || rail.midBandGain <= 0) return;
+        // One loaded bay of 60 kg/m rail on its effective pad stiffness.
+        seatHz = (float) Math.sqrt(1e6 * Math.max(1, rail.padStiffnessMNPerMeter)
+                / (60 * Math.max(.1f, rail.supportSpacingMeters))) / (2 * FastMath.PI);
+        vx = bogie.vx;
+        vy = bogie.vy;
+        vz = bogie.vz;
         float decay = FastMath.clamp(rail.railDecayDbPerMeter, .2f, 3f);
         if (decay != previousDecay) {
             // Integral of 10^(-decay*|s|/10) in each patch. Unit total energy
@@ -214,7 +242,7 @@ final class TrackRadiation {
             previousDecay = decay;
         }
         float force = WheelRailSource.rollingAmplitude(rail, trainSpeed) * rail.midBandGain * strength;
-        float power = blockWeight * force * force;
+        float power = blockWeight * force * force * contactPower;
         if (listener.environmentType == EnvironmentType.NOISE_BARRIER) power *= .13f;
         if (!(power > 0)) return;
         // Spatial roughness maps to temporal frequency f = v / wavelength.
@@ -282,14 +310,13 @@ final class TrackRadiation {
         float radius = Math.max(1, config.minEffectiveRadiusMeters);
         float ref = config.referenceDistanceMeters;
         float emitted = power * window * window * ref * ref;
-        // Glancing paths under a long canopy escape more slowly along the track.
-        // Interpolate towards cylindrical spreading over the first few roof spans.
-        if (covered && image2 > 0) {
-            float span = Math.min(6, r / (2 * imageSpacing));
-            emitted *= 1 + .83f * span;
-        }
+        // A patch is stationary, but the locus of the applied force moves.
+        // d(t + |s| / c_rail + r / c_air)/dt gives the moving-load ratio.
+        float radial = (vx * x + vy * y + vz * z) / Math.max(.01f, r);
+        float loadDoppler = speed / Math.max(.35f * speed, speed + radial);
+        float frequency = seatHz * pitch * loadDoppler;
         float loss = contactLoss + airLossPerMeter * r;
-        deposit(index, part, delay + r / speed, emitted / (r2 + radius * radius), loss, pitch);
+        deposit(index, part, delay + r / speed, emitted / (r2 + radius * radius), loss, pitch, frequency);
         // The ground image is integrated in power here. Compact moving sources
         // retain phase-coherent interference in FiniteLineSource.
         if (image2 == 0 && config.groundReflectionGain > 0 && y <= .30f) {
@@ -297,20 +324,20 @@ final class TrackRadiation {
             image2 = r2 - y * y + mirror * mirror;
             float g = Math.min(1, config.groundReflectionGain);
             deposit(index, part, delay + (float) Math.sqrt(image2) / speed,
-                    emitted * g * g / (image2 + radius * radius), loss, pitch);
+                    emitted * g * g / (image2 + radius * radius), loss, pitch, frequency);
         }
     }
 
-    private void deposit(int i, float pan, float delay, float energy, float loss, float pitch) {
-        float arrival = (phase + (delayed ? delay * rate : 0)) / cell;
+    private void deposit(int i, float pan, float delay, float energy, float loss, float pitch, float frequency) {
+        float arrival = (phase + delay * rate) / cell;
         int offset = (int) arrival;
         if (offset >= mask - 1) return;
         int a = (bin + offset) & mask, b = (a + 1) & mask;
         float last = energy * (arrival - offset), first = energy - last;
-        sectors[i].receive(a, first * (1 - pan), loss, pitch);
-        sectors[i].receive(b, last * (1 - pan), loss, pitch);
-        sectors[i + 1].receive(a, first * pan, loss, pitch);
-        sectors[i + 1].receive(b, last * pan, loss, pitch);
+        sectors[i].receive(a, first * (1 - pan), loss, pitch, frequency);
+        sectors[i].receive(b, last * (1 - pan), loss, pitch, frequency);
+        sectors[i + 1].receive(a, first * pan, loss, pitch, frequency);
+        sectors[i + 1].receive(b, last * pan, loss, pitch, frequency);
     }
 
     // Fade any remaining late energy before the caller recycles the consist.

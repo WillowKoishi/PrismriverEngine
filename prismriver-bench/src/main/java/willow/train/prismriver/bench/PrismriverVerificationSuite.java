@@ -56,6 +56,7 @@ public final class PrismriverVerificationSuite {
         test380Formation("crh380al", 16, 2);
         testImageAndBarrier();
         testDistributedRails();
+        testRollingDoppler();
         testPwmOutput();
         testCarrierObservation();
         testCarrierRadiation();
@@ -510,6 +511,84 @@ public final class PrismriverVerificationSuite {
             sum += sample * sample;
         }
         return sum / (last - first);
+    }
+
+    private static float[] rollingSide(VehiclePreset p, float speed, int sign, DopplerMode mode) {
+        var graph = buildConsist(p, 1, false);
+        var engine = new PrismriverEngine(AudioConfig.defaults(), p, graph, 1001L);
+        engine.setBusSolo(SourceBus.WHEEL_RAIL, true);
+        engine.setOutputMode(OutputMode.RAW);
+        engine.setDopplerMode(mode);
+        float[] block = new float[512], pcm = new float[2 * 48000];
+        for (int i = 0; i < pcm.length; i += 256) {
+            float x = sign * 150 + speed * (i / 48000f - 1);
+            publishTrainState(engine, p, graph, speed, TractionMode.COASTING, 0, ListenerType.EXTERIOR,
+                    0, 0, 8, x, false, 1.7f, EnvironmentType.OPEN_FIELD, 0);
+            engine.renderBlock(block, 256);
+            for (int j = 0; j < 256; j++) pcm[i + j] = block[2 * j];
+        }
+        return pcm;
+    }
+
+    private static void testRollingDoppler() throws Exception {
+        VehiclePreset p = ProfileLoader.loadBuiltin("crh380al");
+        p.tuning.reverbEnabled = false;
+        p.exterior.groundReflectionGain = 0;
+        var rail = p.getFallbackWheelRail();
+        rail.lowBandGain = rail.highBandGain = 0;
+        // Vary support stiffness independently of speed. Measure received PCM.
+        for (int run = 0; run < 3; run++) {
+            float speed = run == 0 ? 50 : 75;
+            rail.padStiffnessMNPerMeter = run == 2 ? 155 : 200;
+            double rest = Math.sqrt(rail.padStiffnessMNPerMeter * 1e6 / (60 * rail.supportSpacingMeters)) / (2 * Math.PI);
+            for (int sign : new int[]{-1, 1}) {
+                double expected = rest * 343 / (343 + sign * speed);
+                float[] pcm = rollingSide(p, speed, sign, DopplerMode.HYBRID);
+                int peak = 0;
+                double max = 0;
+                for (int hz = 210; hz <= 550; hz += 5) {
+                    var filter = new BiquadFilter();
+                    filter.configure(BiquadFilter.FilterType.BANDPASS, 48000, hz, 14, 0);
+                    double power = 0;
+                    for (int i = 36000; i < pcm.length; i++) {
+                        float y = filter.processSample(pcm[i]);
+                        if (i >= 48000) power += y * y;
+                    }
+                    // Equal Q filters have bandwidth proportional to frequency.
+                    if (power / hz > max) { max = power / hz; peak = hz; }
+                }
+                assertTrue(Math.abs(peak / expected - 1) < .06,
+                        String.format("Rolling PCM at %+.0f m/s radial speed: %d Hz, expected %.1f Hz",
+                                sign * speed, peak, expected));
+            }
+        }
+        // Isolate the wheel. The axles retrace each patch 2.5 m apart in the
+        // emission frame. The spacing in the received signal measures time
+        // compression directly, without depending on any chosen resonance.
+        rail.midBandGain = 0;
+        rail.highBandGain = 1;
+        for (DopplerMode mode : DopplerMode.values()) {
+            float[] in = rollingSide(p, 75, -1, mode);
+            float[] out = rollingSide(p, 75, 1, mode);
+            double interval = 2.5 * 48000 / 75;
+            int before = axleLag(in), after = axleLag(out);
+            assertTrue(Math.abs(before - interval * (1 - 75.0 / 343)) < 10
+                            && Math.abs(after - interval * (1 + 75.0 / 343)) < 10,
+                    String.format("Wheel PCM axle interval in %s: %d / %d samples, Doppler ratio %.3f",
+                            mode, before, after, (double) after / before));
+        }
+    }
+
+    private static int axleLag(float[] pcm) {
+        int best = 0;
+        double max = 0;
+        for (int lag = 1000; lag <= 2200; lag++) {
+            double correlation = 0;
+            for (int i = 48000; i < pcm.length; i += 4)
+                correlation += pcm[i] * pcm[i - lag];
+            if (correlation > max) { max = correlation; best = lag; }
+        }
+        return best;
     }
 
     private static void testImageAndBarrier() throws Exception {

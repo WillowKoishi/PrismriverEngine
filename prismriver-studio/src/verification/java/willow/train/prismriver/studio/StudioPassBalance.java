@@ -17,10 +17,17 @@ public final class StudioPassBalance {
     private static final int WINDOW = SR / 20;
     private enum Mix { FULL, NO_GAPS, NO_ROOF, NO_ACCENT }
 
+    private static float startMeters(float speed) {
+        // Include the distant approach in the 15 m platform render.
+        return speed == PLATFORM_SPEED ? 480 : START_METERS;
+    }
+
     private static float[] pass(String model, float distance, Mix mix, float speed) throws IOException {
         var original = ProfileLoader.loadBuiltin(model);
         var p = ProfileLoader.fromJson(ProfileLoader.toJson(original));
-        if (p.exterior.exteriorGapGain != original.exterior.exteriorGapGain
+        if (p.getFallbackWheelRail().padStiffnessMNPerMeter != original.getFallbackWheelRail().padStiffnessMNPerMeter
+                || p.getFallbackWheelRail().supportSpacingMeters != original.getFallbackWheelRail().supportSpacingMeters
+                || p.exterior.exteriorGapGain != original.exterior.exteriorGapGain
                 || p.exterior.exteriorPantographGain != original.exterior.exteriorPantographGain
                 || p.exterior.exteriorEndPassModulationDepth != original.exterior.exteriorEndPassModulationDepth
                 || p.getAero("crh380al_pantograph_aero").roofScatterGain != original.getAero("crh380al_pantograph_aero").roofScatterGain
@@ -35,9 +42,9 @@ public final class StudioPassBalance {
         else s.setScenario(distance < 10 ? StudioSimulator.Scenario.PLATFORM_HIGH_FLYBY : StudioSimulator.Scenario.FLYBY_350);
         if (Math.abs(s.speedKmh / 3.6f - speed) > .01f) throw new AssertionError("Unexpected pass speed");
         s.listenerExtZ = distance;
-        s.trainHeadX = -START_METERS;
+        s.trainHeadX = -startMeters(speed);
         if (mix == Mix.NO_ROOF) p.exterior.exteriorPantographGain = 0;
-        int frames = (int) ((graph.getSnapshot().trainLength + START_METERS + 40) * SR / speed);
+        int frames = (int) ((graph.getSnapshot().trainLength + startMeters(speed) + (speed == PLATFORM_SPEED ? 200 : 40)) * SR / speed);
         float[] out = new float[2 * frames], block = new float[512];
         for (int i = 0; i < frames; i += 256) {
             s.stepAndPublish(i == 0 ? 0 : 256f / SR);
@@ -74,6 +81,41 @@ public final class StudioPassBalance {
         }
     }
 
+    // Measure the full stereo mix, including masking. Distances refer to the
+    // head at playback time. There is no reference audio in this check.
+    private static double bandEnergy(float[] pcm, int fromMeters, int toMeters, int hz) {
+        int first = Math.round((startMeters(PLATFORM_SPEED) - fromMeters) * SR / PLATFORM_SPEED);
+        int last = Math.round((startMeters(PLATFORM_SPEED) - toMeters) * SR / PLATFORM_SPEED);
+        double energy = 0;
+        for (int ch = 0; ch < 2; ch++) {
+            var a = new BiquadFilter();
+            var b = new BiquadFilter();
+            a.configure(BiquadFilter.FilterType.BANDPASS, SR, hz, 6, 0);
+            b.configure(BiquadFilter.FilterType.BANDPASS, SR, hz, 6, 0);
+            for (int i = first - WINDOW; i < last; i++) {
+                double sample = b.processSample(a.processSample(pcm[2 * i + ch]));
+                if (i >= first) energy += sample * sample;
+            }
+        }
+        return energy;
+    }
+
+    private static void verifyApproach(float[] pcm) {
+        // A moving load should cross bands. A fixed whistle briefly gated
+        // on the approach would fail the far-end and departure checks.
+        double approaching = bandRatio(pcm, 170, 110);
+        double passing = bandRatio(pcm, -100, -300);
+        double leaving = bandRatio(pcm, -500, -580);
+        System.out.printf("CRH380AL rolling balance, 450 vs 315 Hz (dB): %.2f -> %.2f -> %.2f%n",
+                approaching, passing, leaving);
+        if (!(approaching > passing + 3 && passing > leaving + 3))
+            throw new AssertionError("Moving load no longer descends through the full pass");
+    }
+
+    private static double bandRatio(float[] pcm, int from, int to) {
+        return 10 * Math.log10(bandEnergy(pcm, from, to, 450) / bandEnergy(pcm, from, to, 315));
+    }
+
     // Locate the difference signal in the two halves of the consist. Using
     // the energy centroid avoids selecting an individual turbulence spike.
     private static void verifyRoofTiming(float[] full, float[] rest, float speed, float distance) {
@@ -85,7 +127,7 @@ public final class StudioPassBalance {
             on.configure(BiquadFilter.FilterType.BANDPASS, SR, 5500, 3.5f, 0);
             off.configure(BiquadFilter.FilterType.BANDPASS, SR, 5500, 3.5f, 0);
             for (int i = channel; i < full.length; i += 2) {
-                double x = speed * ((i / 2) / (double) SR - distance / 343) - START_METERS;
+                double x = speed * ((i / 2) / (double) SR - distance / 343) - startMeters(speed);
                 double a = on.processSample(full[i]), b = off.processSample(rest[i]);
                 int half = x < 201.5 ? 0 : 1;
                 // 26.5 m end car, 25 m middle cars. Roof sites on cars 5 and 13.
@@ -145,7 +187,9 @@ public final class StudioPassBalance {
     static void verify() throws IOException {
         verifyCarrierComparison("crh380a");
         verifyCarrierComparison("crh380al");
-        verifyRoofTiming(pass("crh380al", 15, Mix.FULL, PLATFORM_SPEED),
+        float[] platform = pass("crh380al", 15, Mix.FULL, PLATFORM_SPEED);
+        verifyApproach(platform);
+        verifyRoofTiming(platform,
                 pass("crh380al", 15, Mix.NO_ROOF, PLATFORM_SPEED), PLATFORM_SPEED, 15);
         compare("crh380a", 6.5f);
         compare("crh380al", 25);

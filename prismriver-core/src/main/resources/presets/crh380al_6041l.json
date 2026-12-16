@@ -267,6 +267,8 @@
       "wheelDiameterMeters": 0.86,
       "roughnessLevel": 0.48,
       "railDecayDbPerMeter": 0.45,
+      "supportSpacingMeters": 0.625,
+      "padStiffnessMNPerMeter": 200,
       "velocityExponent": 1.48,
       "referenceVelocityMps": 85.0,
       "lowBandGain": 0.31,

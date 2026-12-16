@@ -19,7 +19,6 @@ final class ExteriorSignals {
         final AerodynamicSource aero;
         final WheelRailSource wheel;
         final Region region;
-        final BiquadFilter tread = new BiquadFilter();
         private final BiquadFilter roofWake = new BiquadFilter();
         private final BiquadFilter roofEdge = new BiquadFilter();
         private final BiquadFilter roofSpray = new BiquadFilter();
@@ -85,14 +84,9 @@ final class ExteriorSignals {
                 add(SourceBus.AERODYNAMIC, tunnelGain * preset.exterior.exteriorAeroGain * 0.24f);
             }
             if (wheel != null && rail != null && gain(SourceBus.WHEEL_RAIL) > 0) {
-                wheel.renderBlock(rail, snap.trainSpeedMps, snap.events.curveFlangeIntensity, scratch, n, rate, true);
-                // Retain a moving wheel component against the fixed track field.
-                // The same sample still passes through retarded time and Doppler.
-                float v = Math.abs(snap.trainSpeedMps);
-                float moving = v * v / (v * v + 55 * 55);
-                tread.configure(BiquadFilter.FilterType.HIGHSHELF, rate, 1500, .74f, 14 * moving);
-                tread.processBlockInPlace(scratch, n);
-                add(SourceBus.WHEEL_RAIL, .40f * preset.exterior.exteriorWheelRailGain);
+                wheel.renderBlock(rail, Math.abs(snap.trainSpeedMps), snap.events.curveFlangeIntensity, scratch, n, rate, true);
+                // These are wheel modes at emission. Each path resamples the waveform once.
+                add(SourceBus.WHEEL_RAIL, preset.exterior.exteriorWheelRailGain);
             }
             history.writeBlock(sum, n);
         }

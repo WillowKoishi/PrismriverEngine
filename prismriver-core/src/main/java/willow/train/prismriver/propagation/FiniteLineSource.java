@@ -212,7 +212,7 @@ public final class FiniteLineSource {
         float tunnel = listener.environmentType == EnvironmentType.TUNNEL ? preset.ambient.tunnelAeroBoost : 1;
         signals.prepare(preset, snap, air, tunnel, busGains, busMuted, busPeaks, n);
         track.begin(listener, cfg, speed, cut, signals.gain(SourceBus.WHEEL_RAIL), n,
-                mode != DopplerMode.OSCILLATOR_DOPPLER, preset.tuning.reverbEnabled);
+                preset.tuning.reverbEnabled);
         historySamples = Math.min((int) delayLimit + n, historySamples + n);
 
         if (mode == DopplerMode.DELAY_LINE_DOPPLER) {
@@ -255,10 +255,11 @@ public final class FiniteLineSource {
                 float axis = Math.max(0, outward) / (float) Math.sqrt(x * x + z * z + 4);
                 exposure += 1.40f * axis * axis * speedBlend / (1 + .000020f * (x * x + z * z));
             }
-            track.excite(car, rail, Math.abs(snap.trainSpeedMps), b.x + age * b.vx,
-                    car.y + age * car.vy, b.z + age * b.vz, weight * exposure);
+            ExteriorSignals.Stream rolling = signals.wheels[i % signals.wheels.length];
+            track.excite(car, b, rail, Math.abs(snap.trainSpeedMps), b.x + age * b.vx,
+                    car.y + age * car.vy, b.z + age * b.vz, weight * exposure, rolling.wheel.contactPower());
             emit(2 + i, car, b.x, b.y, b.z, b.vx, b.vy, b.vz, b.y - car.y + 1.5f,
-                    signals.wheels[i % signals.wheels.length], weight * exposure, i);
+                    rolling, weight * exposure, i);
         }
         int wr = SourceBus.WHEEL_RAIL.ordinal();
         busPeaks[wr] = Math.max(busPeaks[wr], track.render(outL, outR, n, fade(nearest, horizon)));
@@ -429,7 +430,10 @@ public final class FiniteLineSource {
             float aperture = .28f * car.lengthMeters;
             gain *= distance / (float) Math.sqrt(distance * distance + aperture * aperture);
         }
-        mixPath(direct[slot], ray, source.history, tone, directDrive, gain, barrierHz, false);
+        // The cavity stream contains the wheel waveform. Even with the
+        // oscillator drive it needs a moving tap for its own Doppler shift.
+        boolean delayNoise = bogie >= 0 || mode != DopplerMode.OSCILLATOR_DOPPLER;
+        mixPath(direct[slot], ray, source.history, tone, directDrive, gain, barrierHz, false, delayNoise);
         if (cfg.groundReflectionGain > 0 && height > 0 && listener.y >= y - height) {
             // Mirror about local rail level in world coordinates. Solve the emission time again.
             solve(x, y - 2 * height, z, vx, -vy, vz, echo);
@@ -437,14 +441,14 @@ public final class FiniteLineSource {
                     Math.max(1, echo.distanceMeters), 0, 1);
             float reflection = Math.min(1, cfg.groundReflectionGain) * (0.66f + 0.34f * incidence);
             mixPath(image[slot], echo, source.history, tone, groundDrive, gain * reflection,
-                    Math.min(barrierHz, 1400 + 3600 * incidence), true);
+                    Math.min(barrierHz, 1400 + 3600 * incidence), true, delayNoise);
         }
         if (tone != null && platform && profile.tuning.reverbEnabled) {
             // One equivalent oblique ceiling path per drive. Keep the excess
             // delay in hybrid mode and the entire flight time in delay mode.
             solve(x, 2 * (car.y + 6.5f) - y, z, vx, -vy, vz, echo);
             float reflected = strength * fade(echo.distanceMeters, range) * echo.dopplerFactor;
-            mixPath(canopy[bogie], echo, null, tone, 1, reflected * .23f, 4900, true);
+            mixPath(canopy[bogie], echo, null, tone, 1, reflected * .23f, 4900, true, false);
         }
         if (slot < 2 && ray.distanceMeters < 65 && Math.abs(along) < 20) {
             pressure(car, along, gain, slot == 0 ? 1 : -0.72f);
@@ -470,7 +474,7 @@ public final class FiniteLineSource {
     }
 
     private void mixPath(Path path, PropagationResult result, VariableDelayLine broadband,
-                         VariableDelayLine tone, float driveGain, float gain, float cutoff, boolean reflected) {
+                         VariableDelayLine tone, float driveGain, float gain, float cutoff, boolean reflected, boolean delayNoise) {
         float target = result.delaySeconds * rate;
         float relative = reflected ? Math.max(0, target - ray.delaySeconds * rate) : 0;
         float slope = 1 - result.dopplerFactor;
@@ -490,10 +494,9 @@ public final class FiniteLineSource {
         path.previousTarget = target;
         float extra = 2 + relative;
         float extraEnd = stationary ? extra : Math.max(2, extra + (ray.dopplerFactor - result.dopplerFactor) * n);
-        boolean delayedNoise = mode != DopplerMode.OSCILLATOR_DOPPLER;
         boolean delayedDrive = mode == DopplerMode.DELAY_LINE_DOPPLER;
-        float startNoise = delayedNoise ? path.delay : extra;
-        float endNoise = delayedNoise ? end : extraEnd;
+        float startNoise = delayNoise || delayedDrive ? path.delay : extra;
+        float endNoise = delayNoise || delayedDrive ? end : extraEnd;
         if (broadband == null) java.util.Arrays.fill(mono, 0, n, 0);
         else broadband.readTapBlockMono(broadband.blockStartWriteIndex(n), n, startNoise, endNoise, mono);
         if (tone != null) {

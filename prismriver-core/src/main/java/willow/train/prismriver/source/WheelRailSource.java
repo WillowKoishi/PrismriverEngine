@@ -11,6 +11,12 @@ import willow.train.prismriver.profile.WheelRailAcousticProfile;
 public final class WheelRailSource {
 
     private final NoiseGenerator noise;
+    private final RollingContact contact;
+    private float contactPower;
+
+    /** Normalized contact power of the last exterior block for the extended rail. */
+    public float contactPower() { return contactPower; }
+
     // Four grain intervals between successive axles on the reference bogie.
     // Interpolate the same patch twice, even if the train is slowing down.
     private final float[] roughness = new float[8];
@@ -32,6 +38,7 @@ public final class WheelRailSource {
 
     public WheelRailSource(long seed) {
         this.noise = new NoiseGenerator(seed ^ 0x71E2C591L);
+        contact = new RollingContact(new NoiseGenerator(seed ^ 0x639eb02aL));
         for (int i = 0; i < roughness.length; i++) roughness[i] = noise.nextWhite();
     }
 
@@ -56,6 +63,7 @@ public final class WheelRailSource {
     public void renderBlock(WheelRailAcousticProfile profile, float speedMps, float curveFlangeIntensity,
                             float[] outBuffer, int frames, float sampleRate, boolean exterior) {
         for (int i = 0; i < frames; i++) outBuffer[i] = 0.0f;
+        contactPower = 0;
         if (profile == null || speedMps < 0.15f) {
             smoothedFlange = 0.0f;
             return;
@@ -64,12 +72,13 @@ public final class WheelRailSource {
         float amp = rollingAmplitude(profile, speedMps);
 
         float lowFreq = FastMath.clamp(85.0f + speedMps * 1.4f, 70.0f, 320.0f);
-        float midFreq = FastMath.clamp(420.0f + speedMps * 4.55f, 350.0f, 1600.0f);
-        float highFreq = FastMath.clamp(1150.0f + speedMps * 10.2f, 1500.0f, 5200.0f);
-
         lowFilter.configure(BiquadFilter.FilterType.LOWPASS, sampleRate, lowFreq, 0.75f, 0.0f);
-        if (!exterior) midFilter.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, midFreq, 1.35f, 0.0f);
-        highFilter.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, highFreq, 1.55f, 0.0f);
+        if (!exterior) {
+            float midFreq = FastMath.clamp(420.0f + speedMps * 4.55f, 350.0f, 1600.0f);
+            float highFreq = FastMath.clamp(1150.0f + speedMps * 10.2f, 1500.0f, 5200.0f);
+            midFilter.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, midFreq, 1.35f, 0.0f);
+            highFilter.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, highFreq, 1.55f, 0.0f);
+        }
 
         // Smooth curve flange squeal envelope (active above 1.2 m/s, fades smoothly)
         float speedWindow = FastMath.clamp((speedMps - 1.0f) / 6.0f, 0.0f, 1.0f);
@@ -86,6 +95,7 @@ public final class WheelRailSource {
         float advance = Math.min(1, speedMps * invSr / .625f);
         float supportGain = 0;
         if (exterior) {
+            contact.prepare(profile, speedMps, sampleRate);
             // Short, loaded sleeper region represented at the bogie. The fixed
             // low-frequency support response outlasts the brighter rolling band
             // at walking speed. Its excitation vanishes as contact motion stops.
@@ -104,24 +114,30 @@ public final class WheelRailSource {
         float f3Base = profile.flangeSquealFreq3Hz;
 
         for (int i = 0; i < frames; i++) {
-            float p = noise.nextPink();
-            float w = noise.nextWhite();
-            float lo = lowFilter.processSample(p) * lg;
-            float mi = exterior ? 0 : midFilter.processSample(0.75f * p + 0.85f * w) * mg;
-            float hi = highFilter.processSample(w) * hg;
-            progress += advance;
-            if (progress >= 1) {
-                progress -= 1;
-                patch = (patch + 1) & 7;
-                roughness[patch] = noise.nextWhite();
+            float w, sample;
+            if (exterior) {
+                w = contact.force(noise);
+                contactPower += w * w;
+                sample = amp * (lowFilter.processSample(w) * lg + contact.pressure(w, mg, hg))
+                        + support.processSample(w) * supportGain;
+            } else {
+                float p = noise.nextPink();
+                w = noise.nextWhite();
+                float lo = lowFilter.processSample(p) * lg;
+                float mi = midFilter.processSample(0.75f * p + 0.85f * w) * mg;
+                float hi = highFilter.processSample(w) * hg;
+                progress += advance;
+                if (progress >= 1) {
+                    progress -= 1;
+                    patch = (patch + 1) & 7;
+                    roughness[patch] = noise.nextWhite();
+                }
+                float t = progress * progress * (3 - 2 * progress);
+                float front = FastMath.lerp(roughness[(patch - 1) & 7], roughness[patch], t);
+                float rear = FastMath.lerp(roughness[(patch - 5) & 7], roughness[(patch - 4) & 7], t);
+                float grain = front + rear;
+                sample = (lo + mi * (1 + .13f * grain) + hi * (1 + .23f * grain)) * amp;
             }
-            float t = progress * progress * (3 - 2 * progress);
-            float front = FastMath.lerp(roughness[(patch - 1) & 7], roughness[patch], t);
-            float rear = FastMath.lerp(roughness[(patch - 5) & 7], roughness[(patch - 4) & 7], t);
-            float grain = front + rear;
-            float sample = (lo + mi * (1 + .13f * grain) + hi * (1 + .23f * grain)) * amp;
-
-            if (exterior) sample += support.processSample(w) * supportGain * (1 + .09f * grain);
 
             if (hasFlange) {
                 // Organic stick-slip flange squeal with dual-LFO pitch/amplitude instability
@@ -149,6 +165,9 @@ public final class WheelRailSource {
             }
             outBuffer[i] = sample;
         }
+        // The surface samples have variance 1/3. Undo the grid-rate scaling
+        // for the power renderer, which applies its own contact bandwidth.
+        if (exterior && frames > 0) contactPower *= 3 / (frames * contact.step());
         lowFilter.flushState();
         if (exterior) support.flushState();
         midFilter.flushState();

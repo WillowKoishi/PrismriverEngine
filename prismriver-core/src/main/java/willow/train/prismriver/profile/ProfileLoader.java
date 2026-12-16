@@ -298,6 +298,8 @@ public final class ProfileLoader {
         w.wheelDiameterMeters = n.getFloat("wheelDiameterMeters", w.wheelDiameterMeters);
         w.roughnessLevel = n.getFloat("roughnessLevel", w.roughnessLevel);
         w.railDecayDbPerMeter = n.getFloat("railDecayDbPerMeter", w.railDecayDbPerMeter);
+        w.supportSpacingMeters = n.getFloat("supportSpacingMeters", w.supportSpacingMeters);
+        w.padStiffnessMNPerMeter = n.getFloat("padStiffnessMNPerMeter", w.padStiffnessMNPerMeter);
         w.velocityExponent = n.getFloat("velocityExponent", w.velocityExponent);
         w.referenceVelocityMps = n.getFloat("referenceVelocityMps", w.referenceVelocityMps);
         w.lowBandGain = n.getFloat("lowBandGain", w.lowBandGain);
@@ -666,6 +668,8 @@ public final class ProfileLoader {
                     .put("wheelDiameterMeters", w.wheelDiameterMeters)
                     .put("roughnessLevel", w.roughnessLevel)
                     .put("railDecayDbPerMeter", w.railDecayDbPerMeter)
+                    .put("supportSpacingMeters", w.supportSpacingMeters)
+                    .put("padStiffnessMNPerMeter", w.padStiffnessMNPerMeter)
                     .put("velocityExponent", w.velocityExponent)
                     .put("referenceVelocityMps", w.referenceVelocityMps)
                     .put("lowBandGain", w.lowBandGain)
