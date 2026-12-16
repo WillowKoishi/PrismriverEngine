@@ -17,6 +17,14 @@ public final class BrakeFrictionSource {
         alpha = 1.0f - (float) Math.exp(-1.0 / (sampleRate * .040));
     }
     public void reset(long seed) { noise.reset(seed); low.resetState(); high.resetState(); gain = target = texture = 0; phase = (seed & 127) / 128f; }
+    // Shared by disc rubbing and squeal. Use tread speed, so disc radius
+    // affects the resonances but never moves the 1 km/h fade point.
+    static float discStopGain(float wheelSpeedMps) {
+        final float fadeMps = 1f / 3.6f;
+        float u = FastMath.clamp(wheelSpeedMps / fadeMps, 0, 1);
+        return u * u * (3 - 2 * u);
+    }
+
     public void prepare(BrakeAcousticProfile p, float normalizedPower, float wheelSpeedMps, int sampleRate) {
         if (p == null || p.type == BrakeAcousticProfile.Type.NONE) { target = 0; return; }
         boolean disc = p.type == BrakeAcousticProfile.Type.DISC;
@@ -28,7 +36,7 @@ public final class BrakeFrictionSource {
         rotation = Math.min(.4f, wheelSpeedMps / (2 * FastMath.PI * radius * sampleRate));
         low.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, center * .34f, 1.1f, 0);
         high.configure(BiquadFilter.FilterType.BANDPASS, sampleRate, center, .8f, 0);
-        float speedFade = Math.min(1, Math.max(0, wheelSpeedMps / .7f));
+        float speedFade = disc ? discStopGain(wheelSpeedMps) : FastMath.clamp(wheelSpeedMps / .7f, 0, 1);
         float frictionGain = Float.isFinite(p.frictionGain) ? Math.max(0, Math.min(1, p.frictionGain)) : 0;
         target = Math.min(1, (float) Math.sqrt(Math.max(0, normalizedPower))) * speedFade * frictionGain;
     }

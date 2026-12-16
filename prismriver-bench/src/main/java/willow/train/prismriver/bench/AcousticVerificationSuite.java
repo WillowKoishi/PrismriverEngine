@@ -1,6 +1,7 @@
 package willow.train.prismriver.bench;
 
 import willow.train.prismriver.api.*;
+import willow.train.prismriver.dsp.FftAnalyzer;
 import willow.train.prismriver.dsp.ModalResonatorBank;
 import willow.train.prismriver.graph.VehicleAcousticGraph;
 import willow.train.prismriver.physics.*;
@@ -179,6 +180,73 @@ public final class AcousticVerificationSuite {
         System.out.printf("  Impact / rolling RMS (80 ms): 80km/h=%.3f, 350km/h=%.3f%n", slow, fast);
         check(slow > .1 && fast > .1, "impacts remain measurable over isolated rolling sound at 80 and 350 km/h");
     }
+    // Compare band powers at fixed load. Use equal-length windows after attack
+    // and repeat the same surfaces at each speed to average over contact patches.
+    private static void discSpectrum(int rate) {
+        BrakeAcousticProfile p = new BrakeAcousticProfile("disc");
+        p.type = BrakeAcousticProfile.Type.DISC;
+        BrakeSquealSource source = new BrakeSquealSource(rate, 123);
+        FftAnalyzer fft = new FftAnalyzer(4096);
+        float[] samples = new float[fft.size()], db = new float[fft.bins()];
+        // Resonance transitions follow pad speed. The final fade follows tread speed.
+        float ratio = p.wheelRadiusM / p.discRadiusM;
+        float[] wheelSpeeds = {3.2f * ratio, 2.45f * ratio, 1.85f * ratio,
+                2f / 3.6f, 1f / 3.6f, .5f / 3.6f, .25f / 3.6f};
+        double[] lower = new double[wheelSpeeds.length], upper = new double[wheelSpeeds.length];
+        double[] line = new double[wheelSpeeds.length];
+        double ringBand = 0, centre = 0, flanks = 0, rub = 0;
+        for (int seed : new int[]{123, 456, 789, 1001}) {
+            for (int j = 0; j < wheelSpeeds.length; j++) {
+                source.reset(seed);
+                float wheelSpeed = wheelSpeeds[j];
+                for (int i = 0; i < rate / 2; i++) source.process(p, .4f, wheelSpeed);
+                for (int block = 0; block < 8; block++) {
+                    for (int i = 0; i < samples.length; i++) samples[i] = source.process(p, .4f, wheelSpeed);
+                    fft.computeMagnitudeDb(samples, db);
+                    for (int k = 0; k < db.length; k++) {
+                        float hz = k * (float) rate / fft.size();
+                        if (hz < 2800 || hz >= 6000) continue;
+                        double power = Math.pow(10, db[k] / 10);
+                        if (hz >= 4000 && hz < 5000) lower[j] += power;
+                        if (hz >= 5000) upper[j] += power;
+                        if (j != 1 && j != 2) continue;
+                        if (hz < 3400) rub += power;
+                        if (j == 2 && hz >= 3350 && hz < 3890) ringBand += power;
+                        if (Math.abs(hz - 3760) < 80) line[j] += power;
+                        // Compare equal-width bands in the two active speed ranges.
+                        if (hz >= 4950 && hz < 5150) centre += power;
+                        if ((hz >= 4500 && hz < 4700) || (hz >= 5400 && hz < 5600)) flanks += power;
+                    }
+                }
+            }
+        }
+        double high = lower[1] + lower[2] + upper[1] + upper[2];
+        System.out.printf("  Disc at %d Hz, 5 kHz relative to flanks %.1f dB, rub relative to 4-6 kHz %.1f dB%n",
+                rate, 10 * Math.log10(2 * centre / flanks), 10 * Math.log10(rub / high));
+        check(2 * centre > .32 * flanks && 2 * centre < 2 * flanks,
+                "Overlapping modes avoid a persistent notch or spike near 5 kHz at " + rate);
+        check(rub > .005 * high && rub < .1 * high, "Secondary rubbing band at 2.8-3.4 kHz at " + rate);
+        check(line[2] > 3 * line[1], "The 3.76 kHz line builds late at " + rate);
+        check(line[2] > .6 * ringBand && ringBand > .001 * upper[2],
+                "Distinct metallic line around 3.76 kHz under the rough squeal at " + rate);
+        check(lower[1] > 4 * lower[0] && lower[1] > 1.5 * upper[1],
+                "Disc squeal emerges in the 4-5 kHz band at " + rate);
+        check(upper[2] > 1.5 * lower[2], "Slower sliding favours 5-6 kHz at " + rate);
+        System.out.printf("  Disc 5-6 kHz relative to 2 km/h at 1, 0.5 and 0.25 km/h: %.1f, %.1f, %.1f dB%n",
+                10 * Math.log10(upper[4] / upper[3]), 10 * Math.log10(upper[5] / upper[3]),
+                10 * Math.log10(upper[6] / upper[3]));
+        check(upper[3] > .5 * upper[2] && upper[4] > .5 * upper[3] && upper[4] > .5 * upper[2],
+                "Disc squeal holds through 2 and 1 km/h at " + rate);
+        check(upper[5] > .08 * upper[4] && upper[5] < .5 * upper[4] && upper[6] < .25 * upper[5],
+                "Disc squeal fades progressively below 1 km/h at " + rate);
+        double tail = 0;
+        for (int i = 0; i < 2 * rate; i++) {
+            float v = source.process(p, .4f, 0);
+            if (i >= rate * 1.5) tail += v * v;
+        }
+        check(!source.active() && tail < 1e-10, "No sustained squeal at standstill at " + rate);
+    }
+
     private static void squealDeterminism() {
         BrakeAcousticProfile p = new BrakeAcousticProfile("test"); p.type = BrakeAcousticProfile.Type.DISC; p.squealRatePerSecond = 8;
         BrakeSquealSource a = new BrakeSquealSource(48000, 123), b = new BrakeSquealSource(48000, 123);
@@ -482,7 +550,8 @@ public final class AcousticVerificationSuite {
     }
     private static final RenderStats newStats = new RenderStats();
     public static void main(String[] args) throws Exception {
-        queueTests(); crossingTests(); pausedAndEpochTests(); bufferedHighSpeedTests(); squealDeterminism(); modalTest(44100); modalTest(48000); timingTests();
+        queueTests(); crossingTests(); pausedAndEpochTests(); bufferedHighSpeedTests(); squealDeterminism();
+        discSpectrum(44100); discSpectrum(48000); modalTest(44100); modalTest(48000); timingTests();
         VehiclePreset p = ProfileLoader.loadBuiltin("crh380al_6041l"); roundTrip(p); stationOwnership(p); movingBrakeTiming(); brakeTests(p); pressureAndSpatialTests(); highSpeedAudibility(); allocation(p); exportSamples(p);
         System.out.println("Acoustics checks passed: " + checks);
     }

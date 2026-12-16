@@ -153,8 +153,9 @@ public final class BrakeSourceRouter {
             // Disc instability depends on sliding AND force. Recover force from
             // the supplied friction power using the known wheel speed only.
             // Reference force estimated as rated power at 15 m/s.
-            float contact = profile.type == BrakeAcousticProfile.Type.DISC && speed > .08f
-                    ? normalizedPower * (15 / speed) : normalizedPower;
+            // Bound the divisor continuously through the final fraction of a km/h.
+            float contact = profile.type == BrakeAcousticProfile.Type.DISC
+                    ? normalizedPower * (15 / Math.max(speed, .08f)) : normalizedPower;
             v.load = (float) Math.sqrt(Math.min(1, contact));
             v.friction.prepare(profile, normalizedPower, speed, sampleRate);
             float pan = pan(bs.x, bs.z, snap), gain = attenuation(dist, exterior);

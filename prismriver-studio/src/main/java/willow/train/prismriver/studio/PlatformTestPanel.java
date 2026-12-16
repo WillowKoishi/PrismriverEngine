@@ -2,6 +2,8 @@ package willow.train.prismriver.studio;
 
 import willow.train.prismriver.api.EnvironmentType;
 import willow.train.prismriver.api.ListenerType;
+import willow.train.prismriver.api.SourceBus;
+import willow.train.prismriver.profile.BrakeAcousticProfile;
 import willow.train.prismriver.dsp.FastMath;
 import willow.train.prismriver.graph.VehicleAcousticGraph;
 import willow.train.prismriver.profile.ExteriorLineSourceConfig;
@@ -37,7 +39,7 @@ import java.awt.geom.RoundRectangle2D;
  * 独立「站台测试专场」交互面板（车外静止听音专用）。
  * 提供：
  * 1. 高铁站台 2D 俯视动态场景（站台雨棚、黄色安全线、可拖动静止乘客位置、16节编组通过与多普勒声线）
- * 2. 显示运行状态及四组总线的相对峰值
+ * 2. 显示运行状态及五组总线的相对峰值
  * 3. 一键站台测试工况（出站加速、进站制动、45/180/270/350/486.1 km/h 通过、一键重放通过）
  * 4. 车外专用声学算法实时参数滑块与站台距离滑块
  */
@@ -52,9 +54,11 @@ public final class PlatformTestPanel extends JPanel {
     private static final Color COL_WR = new Color(245, 185, 65);
     private static final Color COL_AERO = new Color(245, 105, 92);
 
+    private static final Color COL_BRAKE = new Color(188, 130, 255);
+
     private final PrismriverEngine engine;
     private final StudioSimulator sim;
-    private final Runnable syncCallback;
+    private final Runnable syncCallback, startAudio;
     private final PlatformCanvas canvas;
 
     private JSlider distSlider;
@@ -62,6 +66,11 @@ public final class PlatformTestPanel extends JPanel {
     private JPanel extTunerRow;
 
     public PlatformTestPanel(PrismriverEngine engine, StudioSimulator sim, Runnable syncCallback) {
+        this(engine, sim, syncCallback, () -> {});
+    }
+
+    public PlatformTestPanel(PrismriverEngine engine, StudioSimulator sim, Runnable syncCallback, Runnable startAudio) {
+        this.startAudio = startAudio;
         this.engine = engine;
         this.sim = sim;
         this.syncCallback = syncCallback;
@@ -105,6 +114,12 @@ public final class PlatformTestPanel extends JPanel {
         extTunerRow.add(makeCompactTuner("车外轮轨", c.exteriorWheelRailGain, 0.5f, 8.0f, 100, v -> c.exteriorWheelRailGain = v));
         extTunerRow.add(makeCompactTuner("车厢节拍", c.exteriorCarPassModulationDepth, 0.0f, 0.65f, 100, v -> c.exteriorCarPassModulationDepth = v));
 
+        var bogie = p.getBogie(p.defaultPoweredBogieProfileRef);
+        var brake = bogie == null ? null : p.getBrake(bogie.brakeProfileRef);
+        if (brake != null && brake.type == BrakeAcousticProfile.Type.DISC) {
+            extTunerRow.add(makeCompactTuner("刹车尖声", brake.squealGain, 0, Math.max(.12f, brake.squealGain),
+                    1000, v -> brake.squealGain = v));
+        }
         extTunerRow.revalidate();
         extTunerRow.repaint();
     }
@@ -167,7 +182,17 @@ public final class PlatformTestPanel extends JPanel {
         });
         distRow.add(distSlider, BorderLayout.CENTER);
 
-        JPanel envBtns = new JPanel(new GridLayout(1, 3, 3, 0));
+        JPanel envBtns = new JPanel(new GridLayout(1, 0, 3, 0));
+        JButton preview = makeBtn("刹车试听", new Color(113, 69, 165));
+        preview.setToolTipText("启动音频，直接试听缓速进站最后 30 秒和停稳排气");
+        preview.addActionListener(e -> {
+            sim.setScenario(StudioSimulator.Scenario.PLATFORM_BRAKE_PREVIEW);
+            distSlider.setValue(Math.round(sim.listenerExtZ * 10));
+            sim.stepAndPublish(0);
+            syncCallback.run();
+            startAudio.run();
+        });
+        envBtns.add(preview);
         envBtns.setOpaque(false);
         envBtns.add(makeEnvBtn("站台雨棚", EnvironmentType.STATION_PLATFORM));
         envBtns.add(makeEnvBtn("高架桥", EnvironmentType.VIADUCT));
@@ -178,7 +203,7 @@ public final class PlatformTestPanel extends JPanel {
         wrap.add(distRow, gc);
 
         // Row 2: Dedicated Exterior Acoustic Algorithm Live Sliders
-        extTunerRow = new JPanel(new GridLayout(1, 6, 4, 0));
+        extTunerRow = new JPanel(new GridLayout(1, 0, 4, 0));
         extTunerRow.setOpaque(false);
         rebuildExteriorTuners();
         gc.gridy = 2;
@@ -401,7 +426,8 @@ public final class PlatformTestPanel extends JPanel {
             float eMg = fls.vizExteriorMechGearPeak;
             float eWr = fls.vizExteriorWheelRailPeak;
             float eAe = fls.vizExteriorAeroPeak;
-            float total = eEm + eMg + eWr + eAe;
+            float eBrake = engine.getStats().busPeaks[SourceBus.BRAKE.ordinal()];
+            float total = eEm + eMg + eWr + eAe + eBrake;
 
             g2.setColor(new Color(22, 27, 36));
             g2.fillRoundRect(barX, barY, barW, barH, 4, 4);
@@ -409,12 +435,14 @@ public final class PlatformTestPanel extends JPanel {
                 int wEm = Math.round(barW * (eEm / total));
                 int wMg = Math.round(barW * (eMg / total));
                 int wWr = Math.round(barW * (eWr / total));
-                int wAe = Math.max(0, barW - wEm - wMg - wWr);
+                int wBrake = Math.round(barW * (eBrake / total));
+                int wAe = Math.max(0, barW - wEm - wMg - wWr - wBrake);
                 int cx = barX;
                 g2.setColor(COL_EM);   g2.fillRect(cx, barY, wEm, barH); cx += wEm;
                 g2.setColor(COL_MECH); g2.fillRect(cx, barY, wMg, barH); cx += wMg;
                 g2.setColor(COL_WR);   g2.fillRect(cx, barY, wWr, barH); cx += wWr;
-                g2.setColor(COL_AERO); g2.fillRect(cx, barY, wAe, barH);
+                g2.setColor(COL_AERO); g2.fillRect(cx, barY, wAe, barH); cx += wAe;
+                g2.setColor(COL_BRAKE); g2.fillRect(cx, barY, wBrake, barH);
             }
             g2.setColor(new Color(65, 78, 98));
             g2.drawRoundRect(barX, barY, barW, barH, 4, 4);
@@ -422,9 +450,9 @@ public final class PlatformTestPanel extends JPanel {
             g2.setFont(PrismriverStudioApp.uiFont(Font.BOLD, 10));
             g2.setColor(Color.WHITE);
             String barText = total > 1.0e-5f
-                    ? String.format("四组总线相对峰值 — VVVF %.0f%% | 机械/齿轮 %.0f%% | 轮轨 %.0f%% | 气动 %.0f%%",
-                    100f * eEm / total, 100f * eMg / total, 100f * eWr / total, 100f * eAe / total)
-                    : "四组总线相对峰值（点击上方「出站起步 / 低速45 / 飞站350」开始站台测试）";
+                    ? String.format("相对峰值  VVVF %.0f%% | 机械 %.0f%% | 轮轨 %.0f%% | 气动 %.0f%% | 制动 %.0f%%",
+                    100f * eEm / total, 100f * eMg / total, 100f * eWr / total, 100f * eAe / total, 100f * eBrake / total)
+                    : "相对峰值（点击下方「刹车试听」直接听进站停车）";
             g2.drawString(barText, barX + 6, barY + 11);
         }
     }

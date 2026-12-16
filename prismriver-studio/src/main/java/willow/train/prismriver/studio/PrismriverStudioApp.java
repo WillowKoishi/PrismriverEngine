@@ -199,7 +199,9 @@ public final class PrismriverStudioApp extends JFrame {
         this.soundOutput = new JavaSoundOutput(meetingCoupler);
 
         this.trackPanel = new TrackVisualizerPanel(engine, simulator);
-        this.platformTestPanel = new PlatformTestPanel(engine, simulator, this::syncControlsFromSim);
+        this.platformTestPanel = new PlatformTestPanel(engine, simulator, this::syncControlsFromSim, () -> {
+            if (!soundOutput.isRunning()) toggleAudio();
+        });
         this.meetingPanel = new TrainMeetingPanel(simulator, meetingSimulator, meetingCoupler, this::syncControlsFromSim);
         this.spectrumPanel = new SpectrumPanel(engine);
         this.systemMonitorPanel = new SystemMonitorPanel(engine, meetingCoupler);

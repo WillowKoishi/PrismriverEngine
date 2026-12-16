@@ -22,7 +22,7 @@ Studio defaults to the eight-car CRH380A. Select CRH380AL for the sixteen-car fo
 
 On Windows use `gradlew.bat build :prismriver-bench:run`. Compare the two `350kmh_25m` WAV files in `prismriver-bench/build/wav-samples/`.
 
-Run `./gradlew :prismriver-studio:audition` to render ten stereo previews in `prismriver-studio/build/auditions/`, including a full-length 16-car departure, a 400 m service stop, a slow station arrival, a 16-car pass at 270 km/h and a short tunnel as heard from the rear of a sixteen-car train. They use the same controls as the live Studio, with no recordings or per-file normalization. The normal build also exercises all 22 scenarios and six meeting presets without opening an audio device.
+Run `./gradlew :prismriver-studio:audition` to render eleven stereo previews in `prismriver-studio/build/auditions/`, including a full-length 16-car departure, a 400 m service stop, a slow station arrival, a close-up brake preview, a 16-car pass at 270 km/h and a short tunnel as heard from the rear of a sixteen-car train. They use the same controls as the live Studio, with no recordings or per-file normalization. The normal build also exercises all 23 scenarios and six meeting presets without opening an audio device.
 
 ### 2. Launch Desktop Studio GUI (macOS & Windows)
 Requires Java 17+ (`java -version`).

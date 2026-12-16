@@ -41,6 +41,7 @@ public final class StudioSimulator {
         PLATFORM_SERVICE_ARRIVAL("站台：常用制动进站 (72 → 0 km/h，400 m 参考工况)"),
         PLATFORM_ARRIVE("站台：混合制动停靠 (160 → 0 km/h，时间压缩)"),
         PLATFORM_SLOW_ARRIVAL("站台：缓速进站 (40 → 0 km/h，约 75 秒)"),
+        PLATFORM_BRAKE_PREVIEW("站台：刹车试听 (16 → 0 km/h，30 秒)"),
         PLATFORM_PASS_270("站台：270 km/h 通过 · 15 m（估速）"),
         PLATFORM_LOW_PASS("站台：低速 45 km/h 缓慢通过"),
         PLATFORM_MID_PASS("站台：中速 180 km/h 过渡通过"),
@@ -55,8 +56,12 @@ public final class StudioSimulator {
             return this == PLATFORM_SERVICE_DEPART || this == PLATFORM_DEPART;
         }
 
+        boolean isSlowArrival() {
+            return this == PLATFORM_SLOW_ARRIVAL || this == PLATFORM_BRAKE_PREVIEW;
+        }
+
         boolean isArrival() {
-            return this == PLATFORM_ARRIVE || this == PLATFORM_SLOW_ARRIVAL || this == PLATFORM_SERVICE_ARRIVAL;
+            return this == PLATFORM_ARRIVE || isSlowArrival() || this == PLATFORM_SERVICE_ARRIVAL;
         }
 
         boolean isConstantSpeedPass() {
@@ -108,7 +113,24 @@ public final class StudioSimulator {
     // A separate uncompressed service approach. Average net deceleration ~0.15 m/s².
     private static final float SLOW_ENTRY_MPS = 40 / 3.6f;
     static final int SLOW_STOP_SECONDS = 75;
-    private static final float SLOW_ENTRY_X = -150;
+    static final int BRAKE_PREVIEW_SECONDS = 30;
+
+    private int slowStopSeconds() {
+        return scenario == Scenario.PLATFORM_BRAKE_PREVIEW ? BRAKE_PREVIEW_SECONDS : SLOW_STOP_SECONDS;
+    }
+
+    // The preview starts within the same approach. Integrate backwards from
+    // the platform stop so both eight- and sixteen-car trains stop alongside.
+    private double slowTimeLeft() {
+        return Math.max(0, slowStopSeconds() - scenarioTimeSec);
+    }
+
+    private float slowHeadX() {
+        double remaining = slowTimeLeft();
+        return graph.getSnapshot().trainLength * .46f
+                - (float) (.5 * SLOW_ENTRY_MPS / SLOW_STOP_SECONDS * remaining * remaining);
+    }
+
     private final TrackCrossingCollector crossingCollector = new TrackCrossingCollector(1024);
     private final TrackCrossingCollector.AxleSweep axleSweep = new TrackCrossingCollector.AxleSweep();
     private double previousHeadX = Double.NaN;
@@ -134,6 +156,7 @@ public final class StudioSimulator {
             scene.torqueNormalized = torqueNormalized;
             scene.fluxNormalized = fluxNormalized;
         }
+        if (scenario.isArrival()) scene.listenerExtX = listenerExtX;
         scene.listenerExtZ = listenerExtZ;
         scene.listenerHeight = listenerHeight;
         if (scenario.isConstantSpeedPass() && scenario != Scenario.PLATFORM_PASS_270) scene.trainHeadX = -320;
@@ -144,7 +167,7 @@ public final class StudioSimulator {
     }
 
     int platformFrames(int sampleRate) {
-        if (scenario == Scenario.PLATFORM_SLOW_ARRIVAL) return (SLOW_STOP_SECONDS + 3) * sampleRate;
+        if (scenario.isSlowArrival()) return (slowStopSeconds() + 3) * sampleRate;
         if (scenario == Scenario.PLATFORM_ARRIVE) return 31 * sampleRate;
         if (scenario == Scenario.PLATFORM_SERVICE_ARRIVAL) return (StationRun.STOP_SECONDS + 3) * sampleRate;
         if (scenario.isDeparture()) {
@@ -267,13 +290,12 @@ public final class StudioSimulator {
                 fluxNormalized = .84f;
                 updateServiceBrake();
             }
-            case PLATFORM_SLOW_ARRIVAL -> {
+            case PLATFORM_SLOW_ARRIVAL, PLATFORM_BRAKE_PREVIEW -> {
                 listenerType = ListenerType.EXTERIOR;
                 environmentType = willow.train.prismriver.api.EnvironmentType.STATION_PLATFORM;
                 listenerExtX = 0;
-                listenerExtZ = 16;
-                trainHeadX = SLOW_ENTRY_X;
-                speedKmh = 40;
+                listenerExtZ = 7;
+                trainHeadX = slowHeadX();
                 fluxNormalized = .84f;
                 updateServiceBrake();
             }
@@ -401,9 +423,8 @@ public final class StudioSimulator {
         // Advance train position along +X track; wrap cleanly for continuous flyby testing
         if (scenario == Scenario.PLATFORM_SERVICE_ARRIVAL) {
             trainHeadX = totalLen * .46f - StationRun.STOP_DISTANCE + station.arrivalDistance;
-        } else if (scenario == Scenario.PLATFORM_SLOW_ARRIVAL) {
-            double elapsed = Math.min(SLOW_STOP_SECONDS, scenarioTimeSec);
-            trainHeadX = SLOW_ENTRY_X + (float) (SLOW_ENTRY_MPS * elapsed * (1 - elapsed / (2 * SLOW_STOP_SECONDS)));
+        } else if (scenario.isSlowArrival()) {
+            trainHeadX = slowHeadX();
         } else {
             trainHeadX += (speedMps + oldSpeed / 3.6f) * .5f * dtSec;
         }
@@ -460,7 +481,8 @@ public final class StudioSimulator {
                                 .065f * releaseFlow((float) scenarioTimeSec - .22f - c * .033f);
                         case WSP_BRAKE -> speedMps > .1f && valveTime > 0
                                 ? .72f * releaseFlow((valveTime % .54f) * 3) : 0;
-                        case MIXED_BRAKE, FRICTION_BRAKE, PLATFORM_ARRIVE, PLATFORM_SERVICE_ARRIVAL, PLATFORM_SLOW_ARRIVAL ->
+                        case MIXED_BRAKE, FRICTION_BRAKE, PLATFORM_ARRIVE, PLATFORM_SERVICE_ARRIVAL,
+                                PLATFORM_SLOW_ARRIVAL, PLATFORM_BRAKE_PREVIEW ->
                                 (scenario.isArrival() ? .23f : .53f) * releaseFlow(stopElapsed - .19f - .022f * c);
                         case MANUAL -> manualValveExhaust;
                         default -> 0;
@@ -595,7 +617,7 @@ public final class StudioSimulator {
             speedKmh = (float) Math.max(0, 160 - PLATFORM_DECEL * 3.6 * scenarioTimeSec);
             station.brake(speedKmh, StationRun.ENTRY_MPS / StationRun.STOP_SECONDS);
         } else {
-            speedKmh = (float) (40 * Math.max(0, 1 - scenarioTimeSec / SLOW_STOP_SECONDS));
+            speedKmh = (float) (40 * slowTimeLeft() / SLOW_STOP_SECONDS);
             station.brake(speedKmh, SLOW_ENTRY_MPS / SLOW_STOP_SECONDS);
         }
         torqueNormalized = station.torque;
@@ -665,7 +687,7 @@ public final class StudioSimulator {
                 torqueNormalized = electric ? -.65f * electricShare() : 0;
             }
             case WSP_BRAKE -> speedKmh = Math.max(0, speedKmh - 2.0f * dtSec);
-            case PLATFORM_SERVICE_ARRIVAL, PLATFORM_SLOW_ARRIVAL, PLATFORM_ARRIVE -> updateServiceBrake();
+            case PLATFORM_SERVICE_ARRIVAL, PLATFORM_SLOW_ARRIVAL, PLATFORM_BRAKE_PREVIEW, PLATFORM_ARRIVE -> updateServiceBrake();
             case MANUAL -> {
                 float a = manualAccelMps2;
                 if (Math.abs(a) > 0.005f) {

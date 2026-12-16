@@ -10,7 +10,8 @@ public final class BrakeAcousticProfile {
     public Type type = Type.NONE;
     public Actuator actuator = Actuator.NONE;
     public float discRadiusM = 0.25f, wheelRadiusM = 0.43f, referencePowerW = 500000.0f;
-    public float frictionGain = 0.10f, squealGain = 0.025f, groanGain = 0.025f;
+    public float frictionGain = 0.10f, groanGain = 0.025f;
+    public volatile float squealGain = 0.025f;
     public float squealRatePerSecond = 0.35f, actuatorGain = 0.10f;
     public Provenance provenance = Provenance.ESTIMATED;
     public String provenanceNote = "Estimated acoustic parameters; not measured vehicle data.";

@@ -149,7 +149,7 @@ public final class StudioAuditions {
         for (int i = 0; i < 1800; i++) live.sim.stepAndPublish(1f / 60);
         float position = live.sim.trainHeadX;
         var copy = live.sim.copyForPlatformExport(offline.engine);
-        if (copy.speedKmh != 40 || copy.listenerExtZ != 16 ||
+        if (copy.speedKmh != 40 || copy.listenerExtZ != 7 ||
                 copy.platformFrames(CONFIG.sampleRate) != CONFIG.sampleRate * (StudioSimulator.SLOW_STOP_SECONDS + 3))
             throw new AssertionError("Service approach export must restart at the entrance");
         float previous = copy.speedKmh;
@@ -159,10 +159,44 @@ public final class StudioAuditions {
             if (copy.speedKmh < 0 || copy.speedKmh > previous) throw new AssertionError("Arrival speed");
             previous = copy.speedKmh;
         }
-        float expected = -150 + .5f * (40 / 3.6f) * StudioSimulator.SLOW_STOP_SECONDS;
+        float expected = copy.getGraph().getSnapshot().trainLength * .46f;
         if (copy.speedKmh != 0 || Math.abs(copy.trainHeadX - expected) > .02f ||
                 live.sim.trainHeadX != position || copy.torqueNormalized != 0)
             throw new AssertionError("Service approach did not settle independently of live train");
+    }
+
+    private static void verifyBrakePreview(String model) throws IOException {
+        var preview = new StudioAuditions(Scenario.PLATFORM_BRAKE_PREVIEW, model);
+        var slow = new StudioAuditions(Scenario.PLATFORM_SLOW_ARRIVAL, model);
+        slow.sim.stepAndPublish(StudioSimulator.SLOW_STOP_SECONDS - StudioSimulator.BRAKE_PREVIEW_SECONDS);
+        if (preview.sim.speedKmh != 16 || preview.sim.listenerExtZ != 7
+                || preview.sim.trainHeadX != slow.sim.trainHeadX
+                || preview.sim.platformFrames(CONFIG.sampleRate) != 33 * CONFIG.sampleRate)
+            throw new AssertionError("Preview must start on the last 30 seconds of the slow arrival");
+        // Publish every three audio blocks, close to the live Studio timer.
+        // Compare with the identical friction/rolling input and squeal disabled.
+        var quiet = new StudioAuditions(Scenario.PLATFORM_BRAKE_PREVIEW, model);
+        quiet.engine.getPreset().getBrake("estimated_disc_brake").squealGain = 0;
+        double sharp = 0, baseline = 0;
+        float dt = 3f * CONFIG.blockSamples / CONFIG.sampleRate;
+        for (int i = 0; i < 90; i++) {
+            if (i % 3 == 0) {
+                preview.sim.stepAndPublish(dt);
+                quiet.sim.stepAndPublish(dt);
+            }
+            preview.engine.renderBlock(preview.block, CONFIG.blockSamples);
+            quiet.engine.renderBlock(quiet.block, CONFIG.blockSamples);
+            // A second difference suppresses slow rolling and motor components.
+            for (int j = 4; j < preview.block.length; j++) {
+                float a = preview.block[j] - 2 * preview.block[j - 2] + preview.block[j - 4];
+                float b = quiet.block[j] - 2 * quiet.block[j - 2] + quiet.block[j - 4];
+                sharp += a * a;
+                baseline += b * b;
+            }
+        }
+        if (!(sharp > 2 * baseline && preview.engine.getStats().busPeaks[SourceBus.BRAKE.ordinal()] > .001f))
+            throw new AssertionError(model + " missing brake squeal at 7 m: " + sharp + " / " + baseline);
+        System.out.printf("%s brake preview, 7 m: high-pass power ratio %.2f%n", model, sharp / baseline);
     }
 
     private static void verifyDeparture(String model, Scenario departure) throws IOException {
@@ -243,6 +277,7 @@ public final class StudioAuditions {
         verifyServiceStop();
         for (String model : new String[]{"crh380a", "crh380al"}) {
             verifyStationRun(model);
+            verifyBrakePreview(model);
             verifyDeparture(model, Scenario.PLATFORM_SERVICE_DEPART);
             verifyDeparture(model, Scenario.PLATFORM_DEPART);
         }
@@ -300,6 +335,8 @@ public final class StudioAuditions {
                 StationRun.STOP_SECONDS + 3);
         new StudioAuditions(Scenario.PLATFORM_SLOW_ARRIVAL).export("crh380a_platform_arrival",
                 StudioSimulator.SLOW_STOP_SECONDS + 3);
+        var preview = new StudioAuditions(Scenario.PLATFORM_BRAKE_PREVIEW);
+        preview.export("crh380a_brake_preview", preview.sim.platformFrames(CONFIG.sampleRate) / CONFIG.sampleRate);
         var pass = new StudioAuditions(Scenario.MANUAL);
         pass.setMeeting(MeetingPreset.HIGH_350);
         pass.meeting.triggerPassSoon(2.3f);
